@@ -1,0 +1,13 @@
+# 统一行尾处理，避免 Windows / Linux 之间整文件 diff
+* text=auto
+
+# 二进制文件不做行尾转换
+*.bin   binary
+*.hex   binary
+*.elf   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.pdf   binary
+*.zip   binary

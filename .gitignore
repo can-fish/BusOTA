@@ -1,0 +1,67 @@
+# ============================================================
+# BusOTA .gitignore
+# 原则：提交「源码 + 工程配置 + 文档」，忽略「构建产物 + 本机路径」
+# ============================================================
+
+# ---------- 构建产物 ----------
+build/
+cmake-build-*/
+Debug/
+Release/
+*.elf
+*.map
+*.hex
+*.axf
+*.srec
+*.o
+*.d
+*.su
+*.lst
+
+# ---------- 本地项目规划 ----------
+/docs/
+/CLAUDE.md
+
+# ---------- CLion / IDEA ----------
+# 只共享各工程的运行配置（OpenOCD 参数），其余本机设置不入库
+**/.idea/*
+!**/.idea/runConfigurations/
+**/.idea/runConfigurations/*
+!**/.idea/runConfigurations/*.xml
+*.iml
+.vscode/
+
+# ---------- CMake 生成物 ----------
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+*.ninja
+
+# ---------- CubeMX 本机临时文件 ----------
+*.bak
+*.orig
+*.tmp
+# .mxproject 记录的是本机绝对路径，换机器会失效，不提交
+.mxproject
+
+# ---------- 系统与编辑器 ----------
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp
+*~
+*.log
+
+# ---------- 例外：发布物要入库 ----------
+!releases/**/*.bin
+!releases/**/*.hex
+
+# ============================================================
+# 以下内容【必须提交】，不要加到忽略里：
+#   *.ioc                 CubeMX 工程配置（没有它项目无法复现）
+#   CMakeLists.txt        CMake 工程定义
+#   CMakePresets.json     可选，若生成
+#   Drivers/              CubeMX 生成的 HAL 源码
+#   Middlewares/          CubeMX 生成的 FreeRTOS 源码
+#   .ld 链接脚本
+# ============================================================
