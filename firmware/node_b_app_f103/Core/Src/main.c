@@ -23,7 +23,10 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "can.h"
+#include "can_test.h"
+#include "log.h"
+#include "bsp_can.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -55,7 +58,10 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+static void uart_log_sink(const uint8_t *buf, uint16_t len)
+{
+  (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 100U);
+}
 /* USER CODE END 0 */
 
 /**
@@ -89,13 +95,19 @@ int main(void)
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
+  log_init(uart_log_sink);
 
+  MX_CAN_Init();
+  if (can_test_loopback(1000U) != 0) {
+    Error_Handler();
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    bsp_can_poll();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
