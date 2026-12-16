@@ -98,7 +98,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   log_init(uart_log_sink);
 
-  if (can_test_loopback(1000U) != 0) {
+  if (can_test_link(0x6F1U, 0x6F2U) != 0) {
     Error_Handler();
   }
   /* USER CODE END 2 */
