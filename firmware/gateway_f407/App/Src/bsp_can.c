@@ -187,6 +187,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     can_frame_t frame;
     if (hcan != &hcan1) return;
     while (HAL_CAN_GetRxFifoFillLevel(hcan, CAN_RX_FIFO0) != 0U) {
+        memset(&frame, 0, sizeof(frame));
         if (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, frame.data) != HAL_OK) break;
         frame.id = header.IDE == CAN_ID_STD ? header.StdId : header.ExtId;
         frame.dlc = header.DLC;

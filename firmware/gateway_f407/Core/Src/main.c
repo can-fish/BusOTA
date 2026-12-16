@@ -24,9 +24,10 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "can_test.h"
 #include "log.h"
 #include "bsp_can.h"
+#include "app_gateway.h"
+#include "version.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -98,16 +99,45 @@ int main(void)
   /* USER CODE BEGIN 2 */
   log_init(uart_log_sink);
 
-  if (can_test_link(0x6F1U, 0x6F2U) != 0) {
+  if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
+    log_printf("[BOOT] GATEWAY v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
+               BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+               BUSOTA_FW_VERSION_PATCH,
+               (unsigned long)HAL_RCC_GetPCLK1Freq());
     Error_Handler();
   }
+  app_gateway_init(HAL_GetTick());
+  log_printf("[BOOT] GATEWAY v%u.%u.%u PCLK1=%lu CAN=init ok mode=normal id=0x%02X\r\n",
+             BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+             BUSOTA_FW_VERSION_PATCH,
+             (unsigned long)HAL_RCC_GetPCLK1Freq(),
+             (unsigned int)BUSOTA_NODE_ID_GATEWAY);
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    uint32_t now = HAL_GetTick();
+    can_frame_t rx_frame;
+    const bsp_can_stat_t *stat;
+    app_gateway_bus_stat_t bus_stat;
+
     bsp_can_poll();
+
+    while (bsp_can_recv(&rx_frame)) {
+      app_gateway_handle_frame(&rx_frame, now);
+    }
+
+    stat = bsp_can_stat();
+    bus_stat.rx_drop = stat->rx_drop;
+    bus_stat.err_count = stat->err_count;
+    bus_stat.lec = stat->lec;
+    bus_stat.tec = stat->tec;
+    bus_stat.rec = stat->rec;
+    app_gateway_set_bus_stat(&bus_stat);
+
+    app_gateway_poll(now);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
