@@ -40,8 +40,8 @@ static int start_can(bsp_can_mode_t mode)
                          : CAN_MODE_NORMAL;
     hcan.Init.Prescaler = 9U;
     hcan.Init.SyncJumpWidth = CAN_SJW_1TQ;
-    hcan.Init.TimeSeg1 = CAN_BS1_5TQ;
-    hcan.Init.TimeSeg2 = CAN_BS2_2TQ;
+    hcan.Init.TimeSeg1 = CAN_BS1_6TQ;
+    hcan.Init.TimeSeg2 = CAN_BS2_1TQ;
     hcan.Init.TimeTriggeredMode = DISABLE;
     hcan.Init.AutoBusOff = ENABLE;
     hcan.Init.AutoWakeUp = DISABLE;

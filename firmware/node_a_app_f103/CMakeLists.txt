@@ -46,9 +46,11 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
         App/Src/bsp_can.c
-        App/Src/can_test.c
     ../common/Src/ringbuf.c
     ../common/Src/log.c
+    ../common/Src/crc16.c
+    ../common/Src/can_proto.c
+    ../common/Src/app_node_proto.c
 )
 
 # Add include paths

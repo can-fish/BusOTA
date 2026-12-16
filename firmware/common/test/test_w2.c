@@ -4,6 +4,7 @@
 #include "can_proto.h"
 #include "crc16.h"
 #include "version.h"
+#include "app_node_proto.h"
 
 static int checks = 0;
 static int failures = 0;
@@ -74,10 +75,84 @@ static void test_heartbeat_codec(void)
     CHECK(can_proto_encode_heartbeat(&tx, data) != 0);
 }
 
+static int mock_send_result;
+static int mock_sent_count;
+static uint32_t mock_last_id;
+static uint8_t mock_last_dlc;
+static uint8_t mock_last_data[8];
+
+static int mock_send(uint32_t id, const uint8_t *data, uint8_t dlc)
+{
+    if (mock_send_result != 0) {
+        return mock_send_result;
+    }
+    mock_sent_count++;
+    mock_last_id = id;
+    mock_last_dlc = dlc;
+    if (data != NULL && dlc <= 8U) {
+        memcpy(mock_last_data, data, dlc);
+    }
+    return 0;
+}
+
+static void test_node_proto(void)
+{
+    can_proto_heartbeat_t hb;
+
+    mock_send_result = 0;
+    mock_sent_count = 0;
+    memset(mock_last_data, 0, sizeof(mock_last_data));
+
+    app_node_proto_init(BUSOTA_NODE_ID_NODE_B, 0U, 2U, 0U, mock_send, 1000U);
+
+    app_node_proto_poll(999U);
+    CHECK(mock_sent_count == 0);
+
+    app_node_proto_poll(1000U);
+    CHECK(mock_sent_count == 1);
+    CHECK(mock_last_id == CAN_PROTO_ID_HEARTBEAT);
+    CHECK(mock_last_dlc == CAN_PROTO_HEARTBEAT_DLC);
+    CHECK(can_proto_decode_heartbeat(mock_last_data, mock_last_dlc, &hb) == 0);
+    CHECK(hb.node_id == BUSOTA_NODE_ID_NODE_B);
+    CHECK(hb.fw_major == 0U && hb.fw_minor == 2U && hb.fw_patch == 0U);
+    CHECK(hb.state == CAN_PROTO_STATE_APP);
+    CHECK(hb.seq == 0U);
+    CHECK(app_node_proto_tx_count() == 1U);
+    CHECK(app_node_proto_fail_count() == 0U);
+    CHECK(app_node_proto_last_seq() == 0U);
+
+    app_node_proto_poll(1050U);
+    CHECK(mock_sent_count == 1);
+
+    app_node_proto_poll(1100U);
+    CHECK(mock_sent_count == 2);
+    CHECK(can_proto_decode_heartbeat(mock_last_data, mock_last_dlc, &hb) == 0);
+    CHECK(hb.seq == 1U);
+
+    mock_send_result = -1;
+    app_node_proto_poll(1200U);
+    CHECK(mock_sent_count == 2);
+    CHECK(app_node_proto_fail_count() == 1U);
+    CHECK(app_node_proto_last_seq() == 1U);
+
+    mock_send_result = 0;
+    app_node_proto_poll(1300U);
+    CHECK(mock_sent_count == 3);
+    CHECK(can_proto_decode_heartbeat(mock_last_data, mock_last_dlc, &hb) == 0);
+    CHECK(hb.seq == 2U);
+
+    app_node_proto_set_state(CAN_PROTO_STATE_OTA);
+    app_node_proto_poll(1400U);
+    CHECK(can_proto_decode_heartbeat(mock_last_data, mock_last_dlc, &hb) == 0);
+    CHECK(hb.state == CAN_PROTO_STATE_OTA);
+    CHECK(hb.seq == 3U);
+}
+
 int main(void)
 {
     test_crc16();
     test_heartbeat_codec();
+    test_node_proto();
 
     if (failures == 0) {
         printf("W2 HOST TESTS PASS %d/%d\n", checks, checks);

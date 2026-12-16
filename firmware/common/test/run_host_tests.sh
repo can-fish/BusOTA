@@ -11,6 +11,7 @@ gcc -std=c11 -Wall -Wextra -Werror \
     "$ROOT/firmware/common/test/test_w2.c" \
     "$ROOT/firmware/common/Src/crc16.c" \
     "$ROOT/firmware/common/Src/can_proto.c" \
+    "$ROOT/firmware/common/Src/app_node_proto.c" \
     "$ROOT/firmware/common/Src/log.c" \
     -o "$OUT/test_w2.exe"
 

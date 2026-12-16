@@ -24,9 +24,10 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "can.h"
-#include "can_test.h"
 #include "log.h"
 #include "bsp_can.h"
+#include "app_node_proto.h"
+#include "version.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -95,19 +96,71 @@ int main(void)
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
+  uint32_t next_status_tick;
+  uint32_t last_led_tx;
+
   log_init(uart_log_sink);
 
   MX_CAN_Init();
-  if (can_test_loopback(1000U) != 0) {
+  if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
+    log_printf("[BOOT] NODE-B v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
+               BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+               BUSOTA_FW_VERSION_PATCH,
+               (unsigned long)HAL_RCC_GetPCLK1Freq());
     Error_Handler();
   }
+  app_node_proto_init(BUSOTA_NODE_ID_NODE_B,
+                      BUSOTA_FW_VERSION_MAJOR,
+                      BUSOTA_FW_VERSION_MINOR,
+                      BUSOTA_FW_VERSION_PATCH,
+                      bsp_can_send,
+                      HAL_GetTick());
+  log_printf("[BOOT] NODE-B v%u.%u.%u PCLK1=%lu CAN=init ok mode=normal id=0x%02X\r\n",
+             BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+             BUSOTA_FW_VERSION_PATCH,
+             (unsigned long)HAL_RCC_GetPCLK1Freq(),
+             (unsigned int)BUSOTA_NODE_ID_NODE_B);
+
+  next_status_tick = HAL_GetTick() + 1000U;
+  last_led_tx = 0U;
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    uint32_t now = HAL_GetTick();
+    can_frame_t rx_frame;
+    const bsp_can_stat_t *stat;
+    uint32_t tx_now;
+
     bsp_can_poll();
+
+    /* 总线上的 0x100 心跳是共享 ID，节点也要排空接收队列，避免 RX 缓冲堆满 */
+    while (bsp_can_recv(&rx_frame)) {
+    }
+
+    app_node_proto_poll(now);
+
+    tx_now = app_node_proto_tx_count();
+    if (tx_now != last_led_tx) {
+      last_led_tx = tx_now;
+      HAL_GPIO_TogglePin(HEARTBEAT_LED_GPIO_Port, HEARTBEAT_LED_Pin);
+    }
+
+    if ((int32_t)(now - next_status_tick) >= 0) {
+      next_status_tick = now + 1000U;
+      stat = bsp_can_stat();
+      log_printf("[NODE-B] hb tx=%lu fail=%lu seq=%u rx=%lu err=%lu lec=%u tec=%u rec=%u\r\n",
+                 (unsigned long)app_node_proto_tx_count(),
+                 (unsigned long)app_node_proto_fail_count(),
+                 (unsigned int)app_node_proto_last_seq(),
+                 (unsigned long)stat->rx_ok,
+                 (unsigned long)stat->err_count,
+                 (unsigned int)stat->lec,
+                 (unsigned int)stat->tec,
+                 (unsigned int)stat->rec);
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
