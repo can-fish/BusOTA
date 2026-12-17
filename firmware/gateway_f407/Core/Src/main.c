@@ -56,15 +56,12 @@
 void SystemClock_Config(void);
 void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
-
+extern void gateway_log_sink(const uint8_t *buf, uint16_t len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void uart_log_sink(const uint8_t *buf, uint16_t len)
-{
-  (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 100U);
-}
+
 /* USER CODE END 0 */
 
 /**
@@ -99,7 +96,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_CAN1_Init();
   /* USER CODE BEGIN 2 */
-  log_init(uart_log_sink);
+  log_init(gateway_log_sink);
 
   if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
     log_printf("[BOOT] GATEWAY v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
@@ -129,26 +126,6 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    uint32_t now = HAL_GetTick();
-    can_frame_t rx_frame;
-    const bsp_can_stat_t *stat;
-    app_gateway_bus_stat_t bus_stat;
-
-    bsp_can_poll();
-
-    while (bsp_can_recv(&rx_frame)) {
-      app_gateway_handle_frame(&rx_frame, now);
-    }
-
-    stat = bsp_can_stat();
-    bus_stat.rx_drop = stat->rx_drop;
-    bus_stat.err_count = stat->err_count;
-    bus_stat.lec = stat->lec;
-    bus_stat.tec = stat->tec;
-    bus_stat.rec = stat->rec;
-    app_gateway_set_bus_stat(&bus_stat);
-
-    app_gateway_poll(now);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
