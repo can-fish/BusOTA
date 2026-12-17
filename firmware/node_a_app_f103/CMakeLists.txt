@@ -46,11 +46,26 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
         App/Src/bsp_can.c
+    App/Src/app_flash.c
+    App/Src/app_update.c
     ../common/Src/ringbuf.c
     ../common/Src/log.c
     ../common/Src/crc16.c
     ../common/Src/can_proto.c
     ../common/Src/app_node_proto.c
+    ../common/Src/ota_proto.c
+    ../node_boot_f103/App/Src/boot_flash.c
+    ../node_boot_f103/App/Src/boot_meta.c
+)
+
+# OTA 新增模块在 Debug 下也使用 -Os：24KB App 区紧张，其余既有源码保持默认 Debug 优化级
+set_source_files_properties(
+    App/Src/app_flash.c
+    App/Src/app_update.c
+    ../common/Src/ota_proto.c
+    ../node_boot_f103/App/Src/boot_flash.c
+    ../node_boot_f103/App/Src/boot_meta.c
+    PROPERTIES COMPILE_OPTIONS "-Os"
 )
 
 # Add include paths
@@ -58,11 +73,20 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
         App/Inc
     ../common/Inc
+    ../node_boot_f103/App/Inc
 )
+
+# 节点固件版本（可用 -DNODE_A_FW_VERSION_MINOR=3 等覆盖，编出 OTA 验收镜像）
+set(NODE_A_FW_VERSION_MAJOR 0 CACHE STRING "Node A firmware version major")
+set(NODE_A_FW_VERSION_MINOR 2 CACHE STRING "Node A firmware version minor")
+set(NODE_A_FW_VERSION_PATCH 0 CACHE STRING "Node A firmware version patch")
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
+    BUSOTA_FW_VERSION_MAJOR=${NODE_A_FW_VERSION_MAJOR}U
+    BUSOTA_FW_VERSION_MINOR=${NODE_A_FW_VERSION_MINOR}U
+    BUSOTA_FW_VERSION_PATCH=${NODE_A_FW_VERSION_PATCH}U
 )
 
 # Remove wrong libob.a library dependency when using cpp files

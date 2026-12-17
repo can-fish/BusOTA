@@ -60,9 +60,17 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ../common/Inc
 )
 
+# 节点固件版本（可用 -DNODE_B_FW_VERSION_MINOR=3 等覆盖，编出 OTA 验收镜像）
+set(NODE_B_FW_VERSION_MAJOR 0 CACHE STRING "Node B firmware version major")
+set(NODE_B_FW_VERSION_MINOR 2 CACHE STRING "Node B firmware version minor")
+set(NODE_B_FW_VERSION_PATCH 0 CACHE STRING "Node B firmware version patch")
+
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
+    BUSOTA_FW_VERSION_MAJOR=${NODE_B_FW_VERSION_MAJOR}U
+    BUSOTA_FW_VERSION_MINOR=${NODE_B_FW_VERSION_MINOR}U
+    BUSOTA_FW_VERSION_PATCH=${NODE_B_FW_VERSION_PATCH}U
 )
 
 # Remove wrong libob.a library dependency when using cpp files
