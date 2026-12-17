@@ -28,6 +28,7 @@
 #include "log.h"
 #include "bsp_can.h"
 #include "app_gateway.h"
+#include "app_uart.h"
 #include "version.h"
 /* USER CODE END Includes */
 
@@ -97,6 +98,7 @@ int main(void)
   MX_CAN1_Init();
   /* USER CODE BEGIN 2 */
   log_init(gateway_log_sink);
+  app_uart_init();
 
   if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
     log_printf("[BOOT] GATEWAY v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",

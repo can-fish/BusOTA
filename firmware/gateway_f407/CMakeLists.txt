@@ -49,8 +49,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ../common/Src/log.c
     ../common/Src/crc16.c
     ../common/Src/can_proto.c
+    ../common/Src/ota_proto.c
     App/Src/bsp_can.c
     App/Src/app_gateway.c
+    App/Src/app_uart.c
+    App/Src/app_ota_rx.c
+    App/Src/app_ota_tx.c
 )
 
 # Add include paths
