@@ -1,6 +1,6 @@
 # BusOTA — 车载多节点 OTA 固件分发原型
 
-![status](https://img.shields.io/badge/status-W4%20软件完成-blue)
+![status](https://img.shields.io/badge/status-W4%20完成-brightgreen)
 ![mcu](https://img.shields.io/badge/MCU-STM32F407%20%2B%20STM32F103-blue)
 ![bus](https://img.shields.io/badge/Bus-CAN%20500kbps-green)
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 三节点在线 | 总线拓扑、心跳、版本号（W2 完成；W3 在 FreeRTOS 下回归通过） | 待补 |
 | A 区/驻留切换 | Bootloader 读取元数据跳转 App A 或驻留不启动（W3 完成） | 待补 |
-| 单节点 OTA | 串口发 `.bin` → 网关 → CAN → 节点 A 写 B → 校验 → 搬运 A → 重启生效（W4 软件与主机测试完成，硬件联调待验） | 待补 |
+| 单节点 OTA | 串口发 `.bin` → 网关 → CAN → 节点 A 写 B → 校验 → 搬运 A → 重启生效（W4 完成并通过硬件验收） | 待补 |
 | 断点续传 | 升级中拔掉 CAN 线，插回后从断点继续（W5 规划） | 待补 |
 | 失败回滚 | 下发坏固件，节点自动回滚旧版本继续工作（W6 规划） | 待补 |
 
@@ -62,7 +62,7 @@ PC 上位机 (Python / Tkinter)
 
 **W2 已实现（0x100 心跳）**：DLC=8，负载为 `[node_id, fw_major, fw_minor, fw_patch, state, seq, crc16_lo, crc16_hi]`，CRC-16/CCITT-FALSE 覆盖前 6 字节；节点 A=`0x01`、节点 B=`0x02` 每 100ms 发送，网关 500ms 无心跳判离线，每秒打印 `[NET] GW/NODE-A/NODE-B` 版本与在线状态。
 
-**W4 已实现（单节点 OTA 软件链路）**：
+**W4 已实现（单节点 OTA 链路，硬件验收通过）**：
 - PC `tools/ota_tool.py` 经 USART1 115200 发送 ASCII 行协议：`OTA_BEGIN` / `OTA_DATA seq=N hex=...`（每行≤128B）/ `OTA_END` / `OTA_ABORT`；网关所有回复通过日志任务输出 `[OTA] ...` 行。
 - 网关 `ota_sched` 以窗口 8 帧下发数据，每帧由节点回 `0x712` ACK 推进 `base`；50ms 超时/NACK 从 `base/expected_seq` 重发，最多 5 次，失败/中止向节点发 ABORT。
 - 节点 A `app_update` 收到数据按序写入 App B，END 校验长度/CRC16/向量表后写元数据 `target=B` 并 100ms 复位；Bootloader 启动见 `target=B` 校验 B、按 1KB 页搬运到 A、校验 A 后切换 `target=A` 并启动新版本；搬运/元数据失败保留旧状态可重试。
@@ -164,14 +164,14 @@ tools/
 - **W1（CAN 基础与链路测试）**：完成单板 Silent Loopback 1000 帧零错误与 CAN 驱动栈基线（双板物理层 Bit0 问题记为已知限制跳过）。
 - **W2（应用层协议 + 三节点心跳）**：完成。三工程统一 `v0.2.0`，节点 A/B 每 100ms 发送 `0x100` 心跳（版本号/状态/序号/CRC16）；网关 NORMAL 模式监控并在 500ms 无心跳时判离线，串口每秒打印 `[NET] GW/NODE-A/NODE-B` 三节点版本与在线状态。主机单测 `86/86` 通过（`firmware/common/test/run_host_tests.sh`），三工程编译通过（F407 19376B FLASH / 4456B RAM，node A/B 各 15956B / 4400B）。里程碑已合并 `main` 并打 tag `v0.2-w2`。
 - **W3（Bootloader 骨架 + 网关 FreeRTOS）**：完成并通过硬件验收。网关迁移 FreeRTOS CMSIS_V2 + TIM6 时基，拆出 `log`/`uart_rx`/`can_tx`/`ota_sched` 四任务，W2 三节点 `[NET]` 输出保持一致；新增 `node_boot_f103`（0x08000000/8K，FLASH 7860B），实现 Flash 分区、64B 元数据双备份（copy0/copy1 + CRC16 + seq）、启动校验跳转 A 区/驻留切换；节点 A/B 应用迁移至 `0x08003000`（各 15992B）并重定位向量表；`tools/meta_tool.py` 生成元数据。主机单测 `W2 86/86` + `W3 88/88` 通过；详见 `docs/03-W3-Bootloader调试记录.md`。
-- **W4（单节点 OTA，软件与主机测试完成，硬件联调待执行）**：
+- **W4（单节点 OTA，完成并通过硬件验收）**：
   - 阶段0：Bootloader 日志瘦身（`boot_log.c`）+ 节点版本独立配置（`NODE_A/B_FW_VERSION_*`）。
   - 阶段1：公共 `ota_proto.c/h`（CAN 帧编解码/分帧/镜像校验）+ `test_w4.c` + `tools/ota_tool.py` 初版。
   - 阶段2：节点 A `app_flash.c`（B 区页擦/半字写/跨页/奇数补 0xFF/重试幂等 + `target=B` 元数据保存）与 `app_update.c`（START/DATA/END/ABORT 状态机、ACK/NACK、校验后 100ms 复位），节点 A 复用 `boot_flash/boot_meta`，FLASH `19316B/24576B`（78.60%）。
   - 阶段3：Bootloader `boot_update.c`（校验 B、按 1KB 页搬运 B->A、校验 A、切换 `target=A` 清空 slot B），FLASH `7640B/8192B`（余量 552B），失败保持元数据可重试。
   - 阶段4：网关 `app_ota_rx/app_ota_tx/app_uart` + FreeRTOS 队列/任务接线（USART1 RX 中断 + 512B 环形缓冲、24KB 静态镜像缓存、窗口 8/50ms 超时重发、0x712 ACK 路由），网关 FLASH `42848B/512KB`，RAM `58176B/128KB`。
   - 阶段5：主机软件级端到端与异常用例测试（节点 App→B→元数据→Bootloader 搬运；`ota_tool.py` mock 串口流程；全量主机测试合计 `86+88+296+979+72+161+81+4585` 项全部通过）；本地测试镜像：v0.2.0 `19316B/crc=0x0FB1`、v0.3.0 `19316B/crc=0xD820`。
-  - 真实硬件联调尚未执行（当前环境未连接串口/ST-Link）；硬件验收通过后再合并/打 tag `v0.4-w4`。
+  - 真实硬件验收通过（2026-12-17 用户确认）；`feature/w4-phase4` → `feature/w4` → `main` 合并完成；tag `v0.4-w4` 待打。
 - **下一阶段 W5**：双节点 OTA + 断点续传（网关 `ota_sched` 扩展、节点/网关断点状态、双节点调度）。
 
 ---
