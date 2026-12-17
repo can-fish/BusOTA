@@ -4,7 +4,7 @@
 static void (*sink_fn)(const uint8_t *, uint16_t);
 void log_init(void (*sink)(const uint8_t *, uint16_t)) { sink_fn=sink; }
 void log_printf(const char *fmt, ...) {
-    static char line[160]; va_list ap; int n;
+    char line[160]; va_list ap; int n;
     if (sink_fn == 0) {
         return;
     }

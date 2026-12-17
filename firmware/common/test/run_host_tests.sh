@@ -17,3 +17,13 @@ gcc -std=c11 -Wall -Wextra -Werror \
     -o "$OUT/test_w2.exe"
 
 "$OUT/test_w2.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
+    -I"$ROOT/firmware/node_boot_f103/App/Inc" \
+    "$ROOT/firmware/common/test/test_w3.c" \
+    "$ROOT/firmware/node_boot_f103/App/Src/boot_meta.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w3.exe"
+
+"$OUT/test_w3.exe"

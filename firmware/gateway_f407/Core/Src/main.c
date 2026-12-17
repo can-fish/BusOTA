@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "can.h"
 #include "usart.h"
 #include "gpio.h"
@@ -53,16 +54,14 @@
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
-
+extern void gateway_log_sink(const uint8_t *buf, uint16_t len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void uart_log_sink(const uint8_t *buf, uint16_t len)
-{
-  (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 100U);
-}
+
 /* USER CODE END 0 */
 
 /**
@@ -97,7 +96,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_CAN1_Init();
   /* USER CODE BEGIN 2 */
-  log_init(uart_log_sink);
+  log_init(gateway_log_sink);
 
   if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
     log_printf("[BOOT] GATEWAY v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
@@ -114,30 +113,19 @@ int main(void)
              (unsigned int)BUSOTA_NODE_ID_GATEWAY);
   /* USER CODE END 2 */
 
+  /* Init scheduler */
+  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
+
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    uint32_t now = HAL_GetTick();
-    can_frame_t rx_frame;
-    const bsp_can_stat_t *stat;
-    app_gateway_bus_stat_t bus_stat;
-
-    bsp_can_poll();
-
-    while (bsp_can_recv(&rx_frame)) {
-      app_gateway_handle_frame(&rx_frame, now);
-    }
-
-    stat = bsp_can_stat();
-    bus_stat.rx_drop = stat->rx_drop;
-    bus_stat.err_count = stat->err_count;
-    bus_stat.lec = stat->lec;
-    bus_stat.tec = stat->tec;
-    bus_stat.rec = stat->rec;
-    app_gateway_set_bus_stat(&bus_stat);
-
-    app_gateway_poll(now);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -193,6 +181,28 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 /* USER CODE END 4 */
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM6 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM6)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
