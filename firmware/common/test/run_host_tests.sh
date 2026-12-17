@@ -71,3 +71,30 @@ gcc -std=c11 -Wall -Wextra -Werror \
     -o "$OUT/test_w4_boot.exe"
 
 "$OUT/test_w4_boot.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
+    -I"$ROOT/firmware/gateway_f407/App/Inc" \
+    "$ROOT/firmware/common/test/test_w4_gateway.c" \
+    "$ROOT/firmware/gateway_f407/App/Src/app_ota_rx.c" \
+    "$ROOT/firmware/gateway_f407/App/Src/app_ota_tx.c" \
+    "$ROOT/firmware/common/Src/ota_proto.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w4_gateway.exe"
+
+"$OUT/test_w4_gateway.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
+    -I"$ROOT/firmware/node_a_app_f103/App/Inc" \
+    -I"$ROOT/firmware/node_boot_f103/App/Inc" \
+    "$ROOT/firmware/common/test/test_w4_e2e.c" \
+    "$ROOT/firmware/node_a_app_f103/App/Src/app_update.c" \
+    "$ROOT/firmware/node_a_app_f103/App/Src/app_flash.c" \
+    "$ROOT/firmware/node_boot_f103/App/Src/boot_update.c" \
+    "$ROOT/firmware/node_boot_f103/App/Src/boot_meta.c" \
+    "$ROOT/firmware/common/Src/ota_proto.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w4_e2e.exe"
+
+"$OUT/test_w4_e2e.exe"

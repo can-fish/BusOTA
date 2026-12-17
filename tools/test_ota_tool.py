@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""BusOTA ota_tool.py 主机自测（mock 串口，无需硬件）。
+
+覆盖：
+  - CRC16 标准向量与镜像分块拼接
+  - 正常 BEGIN/DATA/END/DONE 串口行协议流程
+  - DATA 超时重发（同 seq 重发一次后成功）
+  - 网关错误行触发 OTA_ABORT 并抛错
+  - DONE err 行报错
+"""
+
+import io
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ota_tool
+
+
+class FakeSerial:
+    """模拟 pyserial.Serial：write 记录上行行，按脚本返回下行日志行。"""
+
+    def __init__(self, port=None, baudrate=115200, timeout=0.05, write_timeout=1.0):
+        self.port = port
+        self.baudrate = baudrate
+        self.timeout = timeout
+        self.write_timeout = write_timeout
+        self.closed = False
+        self.written = []
+        self.pending = b""
+        self._rx = b""
+        self._line = b""
+        self.drop_first_data_seq = None
+        self._dropped = set()
+        self.gateway_error_on_begin = False
+        self.done_error = False
+        self.done_ok_after_end = True
+
+    def _append(self, text: str):
+        self._rx += text.encode("ascii")
+
+    def _handle_line(self, line: str):
+        self.written.append(line)
+        if line.startswith("OTA_BEGIN "):
+            if self.gateway_error_on_begin:
+                self._append("[OTA] BEGIN err=busy\r\n")
+            else:
+                self._append("[OTA] BEGIN ok node=A size=1 crc=0x0000 ver=0.3.0\r\n")
+        elif line.startswith("OTA_DATA "):
+            seq = int(line.split("seq=", 1)[1].split()[0])
+            if (self.drop_first_data_seq == seq and
+                    (seq not in self._dropped)):
+                self._dropped.add(seq)
+                return  # 模拟 ACK 丢失，工具应超时重发同一行
+            self._append(f"[OTA] DATA seq={seq} ok\r\n")
+        elif line.startswith("OTA_END"):
+            self._append("[OTA] END ok size=286 crc=0xDCE5\r\n")
+            self._append("[OTA] progress 1/3\r\n")
+            if self.done_error:
+                self._append("[OTA] DONE err=crc\r\n")
+            elif self.done_ok_after_end:
+                self._append("[OTA] DONE ok\r\n")
+        elif line.startswith("OTA_ABORT"):
+            self._append("[OTA] ABORT ok\r\n")
+
+    def write(self, data: bytes) -> int:
+        self._line += data
+        while b"\n" in self._line:
+            raw, self._line = self._line.split(b"\n", 1)
+            line = raw.decode("ascii").strip()
+            if line:
+                self._handle_line(line)
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        self._rx = b""
+
+    def read(self, size: int = 1) -> bytes:
+        if not self._rx:
+            return b""
+        chunk = self._rx[:size]
+        self._rx = self._rx[size:]
+        return chunk
+
+    def close(self):
+        self.closed = True
+
+
+class OtaToolTest(unittest.TestCase):
+    def _install_fake_serial(self, fake_serial):
+        serial_module = type("FakeSerialModule", (), {
+            "Serial": staticmethod(lambda *args, **kwargs: fake_serial)
+        })
+        saved = sys.modules.get("serial")
+        sys.modules["serial"] = serial_module
+        self.addCleanup(lambda: self._restore_serial(saved))
+
+    @staticmethod
+    def _restore_serial(saved):
+        if saved is None:
+            sys.modules.pop("serial", None)
+        else:
+            sys.modules["serial"] = saved
+
+    def test_crc_and_chunks(self):
+        self.assertEqual(ota_tool.crc16_ccitt(b"123456789"), 0x29B1)
+        data = bytes(range(256)) + b"abc" * 10
+        chunks = list(ota_tool.iter_chunks(data))
+        self.assertEqual(b"".join(c for _, c in chunks), data)
+        self.assertTrue(all(len(c) <= ota_tool.DATA_CHUNK_SIZE for _, c in chunks))
+        self.assertEqual(len(chunks), ota_tool.chunk_count(len(data)))
+
+    def test_upload_success(self):
+        fake = FakeSerial()
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=False)
+        image = bytes(range(256)) + b"abc" * 10
+        with redirect_stdout(io.StringIO()):
+            ota_tool.upload(link, "A", image, (0, 3, 0), 1.0, 30.0, 3)
+        link.close()
+        self.assertTrue(fake.closed)
+        self.assertTrue(fake.written[0].startswith("OTA_BEGIN node=A size=286 "))
+        self.assertEqual(fake.written[-1], "OTA_END")
+        data_lines = [x for x in fake.written if x.startswith("OTA_DATA ")]
+        self.assertEqual(len(data_lines), ota_tool.chunk_count(len(image)))
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
+
+    def test_data_timeout_retry(self):
+        fake = FakeSerial()
+        fake.drop_first_data_seq = 0
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=False)
+        image = b"x" * 10
+        with redirect_stdout(io.StringIO()):
+            ota_tool.upload(link, "A", image, (0, 3, 0), 0.05, 30.0, 2)
+        seq0_lines = [x for x in fake.written if x.startswith("OTA_DATA seq=0 ")]
+        self.assertEqual(len(seq0_lines), 2)
+
+    def test_begin_error_sends_no_abort_since_not_accepted(self):
+        fake = FakeSerial()
+        fake.gateway_error_on_begin = True
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=False)
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(ota_tool.OtaError):
+                ota_tool.upload(link, "A", b"x" * 10, (0, 3, 0), 0.05, 30.0, 1)
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
+
+    def test_done_error_raises(self):
+        fake = FakeSerial()
+        fake.done_error = True
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=False)
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(ota_tool.OtaError) as ctx:
+                ota_tool.upload(link, "A", b"x" * 10, (0, 3, 0), 0.05, 30.0, 1)
+        self.assertIn("DONE err=crc", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

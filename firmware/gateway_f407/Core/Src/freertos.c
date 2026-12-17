@@ -29,6 +29,11 @@
 #include "usart.h"
 #include "bsp_can.h"
 #include "app_gateway.h"
+#include "log.h"
+#include "app_uart.h"
+#include "app_ota_rx.h"
+#include "app_ota_tx.h"
+#include "ota_proto.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -55,6 +60,11 @@ typedef struct {
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
 static osMessageQueueId_t log_queue;
+static osMessageQueueId_t ota_job_queue;
+static osMessageQueueId_t ota_tx_queue;
+static osMessageQueueId_t ota_ack_queue;
+static app_ota_rx_t ota_rx_state;
+static uint8_t ota_image_buf[OTA_PROTO_MAX_IMAGE_SIZE];
 /* USER CODE END Variables */
 /* Definitions for log */
 osThreadId_t logHandle;
@@ -67,7 +77,7 @@ const osThreadAttr_t log_attributes = {
 osThreadId_t uart_rxHandle;
 const osThreadAttr_t uart_rx_attributes = {
   .name = "uart_rx",
-  .stack_size = 256 * 4,
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal1,
 };
 /* Definitions for can_tx */
@@ -81,13 +91,20 @@ const osThreadAttr_t can_tx_attributes = {
 osThreadId_t ota_schedHandle;
 const osThreadAttr_t ota_sched_attributes = {
   .name = "ota_sched",
-  .stack_size = 256 * 4,
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal1,
 };
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+static void ota_emit_line(void *ctx, const char *line);
+static int ota_submit_job(void *ctx, const app_ota_job_t *job);
+static int ota_tx_send(void *ctx, const can_frame_t *frame);
+static int ota_tx_recv(void *ctx, can_frame_t *frame, uint32_t timeout_ms);
+static void ota_tx_flush_acks(void *ctx);
+static int ota_tx_abort_requested(void *ctx);
+static void ota_tx_log(void *ctx, const char *line);
+static uint32_t ota_now_ms(void *ctx);
 /* USER CODE END FunctionPrototypes */
 
 void StartTask01(void *argument);
@@ -122,6 +139,17 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
   log_queue = osMessageQueueNew(APP_LOG_QUEUE_DEPTH, sizeof(app_log_item_t), NULL);
+  ota_job_queue = osMessageQueueNew(1U, sizeof(app_ota_job_t), NULL);
+  ota_tx_queue = osMessageQueueNew(32U, sizeof(can_frame_t), NULL);
+  ota_ack_queue = osMessageQueueNew(16U, sizeof(can_frame_t), NULL);
+  {
+    static const app_ota_rx_io_t rx_io = {
+      ota_emit_line,
+      ota_submit_job,
+      NULL
+    };
+    app_ota_rx_init(&ota_rx_state, ota_image_buf, sizeof(ota_image_buf), &rx_io);
+  }
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
@@ -184,9 +212,14 @@ void StartTask02(void *argument)
 {
   /* USER CODE BEGIN StartTask02 */
   (void)argument;
-  /* W3 骨架：W4 在此接上位机 USART1 协议解析 */
   for (;;) {
-    osDelay(100U);
+    uint8_t byte;
+    uint32_t now = HAL_GetTick();
+    while (app_uart_read_byte(&byte) != 0) {
+      app_ota_rx_feed_byte(&ota_rx_state, byte, now);
+    }
+    app_ota_rx_poll(&ota_rx_state, HAL_GetTick());
+    osDelay(1U);
   }
   /* USER CODE END StartTask02 */
 }
@@ -208,10 +241,20 @@ void StartTask03(void *argument)
     const bsp_can_stat_t *stat;
     app_gateway_bus_stat_t bus_stat;
 
+    /* ota_sched 提交的帧先入 bsp_can 队列，保持 bsp_can 只由本任务访问 */
+    while (osMessageQueueGet(ota_tx_queue, &rx_frame, NULL, 0U) == osOK) {
+      (void)bsp_can_send(rx_frame.id, rx_frame.data, rx_frame.dlc);
+    }
+
     bsp_can_poll();
 
     while (bsp_can_recv(&rx_frame)) {
-      app_gateway_handle_frame(&rx_frame, now);
+      if (rx_frame.id == 0x712U) {
+        /* 节点 A OTA ACK/状态帧（0x700+1*0x10+2）交给 ota_sched */
+        (void)osMessageQueuePut(ota_ack_queue, &rx_frame, 0U, 0U);
+      } else {
+        app_gateway_handle_frame(&rx_frame, now);
+      }
     }
 
     stat = bsp_can_stat();
@@ -224,7 +267,7 @@ void StartTask03(void *argument)
 
     app_gateway_poll(now);
 
-    osDelay(10U);
+    osDelay(1U);
   }
   /* USER CODE END StartTask03 */
 }
@@ -239,10 +282,22 @@ void StartTask03(void *argument)
 void StartTask04(void *argument)
 {
   /* USER CODE BEGIN StartTask04 */
+  static const app_ota_tx_io_t tx_io = {
+    ota_tx_send,
+    ota_tx_recv,
+    ota_tx_flush_acks,
+    ota_tx_abort_requested,
+    ota_tx_log,
+    ota_now_ms,
+    NULL
+  };
   (void)argument;
-  /* W3 骨架：W4 在此扩展 OTA 调度 */
   for (;;) {
-    osDelay(100U);
+    app_ota_job_t job;
+    if (osMessageQueueGet(ota_job_queue, &job, NULL, osWaitForever) == osOK) {
+      (void)app_ota_tx_run(&job, &tx_io);
+      app_ota_rx_tx_finished(&ota_rx_state);
+    }
   }
   /* USER CODE END StartTask04 */
 }
@@ -271,6 +326,74 @@ void gateway_log_sink(const uint8_t *buf, uint16_t len)
   if (osMessageQueuePut(log_queue, &item, 0U, 0U) != osOK) {
     /* 队列满则丢弃，不阻塞业务任务 */
   }
+}
+
+static void ota_emit_line(void *ctx, const char *line)
+{
+  (void)ctx;
+  if (line != NULL) {
+    /* 直接入日志队列，避免与 log_printf/vsnprintf 嵌套增加任务栈 */
+    gateway_log_sink((const uint8_t *)line, (uint16_t)strlen(line));
+  }
+}
+
+static int ota_submit_job(void *ctx, const app_ota_job_t *job)
+{
+  (void)ctx;
+  if (ota_job_queue == NULL || job == NULL) {
+    return -1;
+  }
+  return osMessageQueuePut(ota_job_queue, job, 0U, 0U) == osOK ? 0 : -1;
+}
+
+static int ota_tx_send(void *ctx, const can_frame_t *frame)
+{
+  (void)ctx;
+  if (ota_tx_queue == NULL || frame == NULL) {
+    return -1;
+  }
+  return osMessageQueuePut(ota_tx_queue, frame, 0U, 0U) == osOK ? 0 : -1;
+}
+
+static int ota_tx_recv(void *ctx, can_frame_t *frame, uint32_t timeout_ms)
+{
+  (void)ctx;
+  if (ota_ack_queue == NULL || frame == NULL) {
+    return -1;
+  }
+  if (osMessageQueueGet(ota_ack_queue, frame, NULL,
+                        (uint32_t)pdMS_TO_TICKS(timeout_ms)) == osOK) {
+    return 1;
+  }
+  return 0;
+}
+
+static void ota_tx_flush_acks(void *ctx)
+{
+  (void)ctx;
+  if (ota_ack_queue != NULL) {
+    (void)osMessageQueueReset(ota_ack_queue);
+  }
+}
+
+static int ota_tx_abort_requested(void *ctx)
+{
+  (void)ctx;
+  return app_ota_rx_abort_requested(&ota_rx_state);
+}
+
+static void ota_tx_log(void *ctx, const char *line)
+{
+  (void)ctx;
+  if (line != NULL) {
+    gateway_log_sink((const uint8_t *)line, (uint16_t)strlen(line));
+  }
+}
+
+static uint32_t ota_now_ms(void *ctx)
+{
+  (void)ctx;
+  return HAL_GetTick();
 }
 /* USER CODE END Application */
 
