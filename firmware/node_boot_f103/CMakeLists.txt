@@ -51,6 +51,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/boot_log.c
     App/Src/boot_flash.c
     App/Src/boot_meta.c
+    App/Src/boot_update.c
     App/Src/boot_main.c
     ../common/Src/crc16.c
 )

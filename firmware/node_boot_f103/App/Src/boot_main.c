@@ -2,6 +2,7 @@
 
 #include "boot_log.h"
 #include "boot_meta.h"
+#include "boot_update.h"
 #include "crc16.h"
 #include "flash_layout.h"
 #include "main.h"
@@ -112,21 +113,39 @@ void boot_main_run(void)
              (unsigned long)meta.seq,
              target_name(meta.boot_target));
 
-  if (meta.boot_target != BOOT_TARGET_A) {
-    boot_stay("boot_target != A");
-  }
-  if (!validate_app_a(&meta, &reason)) {
-    boot_log_printf("[BOOT] image A invalid: %s\r\n", reason);
-    boot_stay("image A invalid");
+  if (meta.boot_target == BOOT_TARGET_A) {
+    if (!validate_app_a(&meta, &reason)) {
+      boot_log_printf("[BOOT] image A invalid: %s\r\n", reason);
+      boot_stay("image A invalid");
+    }
+
+    boot_log_printf("[BOOT] image A ok size=%lu crc=0x%04X ver=v%u.%u.%u -> jump 0x%08lX\r\n",
+               (unsigned long)meta.slot_a_size,
+               (unsigned int)meta.slot_a_crc16,
+               (unsigned int)meta.slot_a_ver_major,
+               (unsigned int)meta.slot_a_ver_minor,
+               (unsigned int)meta.slot_a_ver_patch,
+               (unsigned long)FLASH_APP_A_START);
+
+    jump_to_app(FLASH_APP_A_START);
   }
 
-  boot_log_printf("[BOOT] image A ok size=%lu crc=0x%04X ver=v%u.%u.%u -> jump 0x%08lX\r\n",
-             (unsigned long)meta.slot_a_size,
-             (unsigned int)meta.slot_a_crc16,
-             (unsigned int)meta.slot_a_ver_major,
-             (unsigned int)meta.slot_a_ver_minor,
-             (unsigned int)meta.slot_a_ver_patch,
-             (unsigned long)FLASH_APP_A_START);
+  if (meta.boot_target == BOOT_TARGET_B) {
+    int ret = boot_update_install_b(&meta);
 
-  jump_to_app(FLASH_APP_A_START);
+    if (ret != BOOT_UPDATE_OK) {
+      boot_log_printf("[BOOT] copy B->A failed: %s\r\n", boot_update_reason(ret));
+      boot_stay("copy B->A failed");
+    }
+    boot_log_printf("[BOOT] copy B->A ok size=%lu crc=0x%04X ver=v%u.%u.%u -> jump 0x%08lX\r\n",
+               (unsigned long)meta.slot_b_size,
+               (unsigned int)meta.slot_b_crc16,
+               (unsigned int)meta.slot_b_ver_major,
+               (unsigned int)meta.slot_b_ver_minor,
+               (unsigned int)meta.slot_b_ver_patch,
+               (unsigned long)FLASH_APP_A_START);
+    jump_to_app(FLASH_APP_A_START);
+  }
+
+  boot_stay("boot_target != A");
 }

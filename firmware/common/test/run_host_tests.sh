@@ -59,3 +59,15 @@ gcc -std=c11 -Wall -Wextra -Werror \
     -o "$OUT/test_w4_flash.exe"
 
 "$OUT/test_w4_flash.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
+    -I"$ROOT/firmware/node_boot_f103/App/Inc" \
+    "$ROOT/firmware/common/test/test_w4_boot.c" \
+    "$ROOT/firmware/node_boot_f103/App/Src/boot_update.c" \
+    "$ROOT/firmware/node_boot_f103/App/Src/boot_meta.c" \
+    "$ROOT/firmware/common/Src/ota_proto.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w4_boot.exe"
+
+"$OUT/test_w4_boot.exe"

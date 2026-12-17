@@ -4,9 +4,8 @@
 
 /* CRC-16/CCITT-FALSE：poly=0x1021, init=0xFFFF, refin=false, refout=false, xorout=0
  * 标准校验向量："123456789" -> 0x29B1 */
-uint16_t crc16_ccitt(const uint8_t *data, uint16_t len)
+uint16_t crc16_ccitt_update(uint16_t crc, const uint8_t *data, uint16_t len)
 {
-    uint16_t crc = CRC16_CCITT_INIT;
     uint16_t i;
 
     if (data == NULL) {
@@ -27,4 +26,12 @@ uint16_t crc16_ccitt(const uint8_t *data, uint16_t len)
     }
 
     return crc;
+}
+
+uint16_t crc16_ccitt(const uint8_t *data, uint16_t len)
+{
+    if (data == NULL) {
+        return CRC16_CCITT_INIT;
+    }
+    return crc16_ccitt_update(CRC16_CCITT_INIT, data, len);
 }
