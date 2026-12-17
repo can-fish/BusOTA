@@ -27,3 +27,12 @@ gcc -std=c11 -Wall -Wextra -Werror \
     -o "$OUT/test_w3.exe"
 
 "$OUT/test_w3.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
+    "$ROOT/firmware/common/test/test_w4.c" \
+    "$ROOT/firmware/common/Src/ota_proto.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w4.exe"
+
+"$OUT/test_w4.exe"
