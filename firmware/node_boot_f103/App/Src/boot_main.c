@@ -1,9 +1,9 @@
 #include "boot_main.h"
 
+#include "boot_log.h"
 #include "boot_meta.h"
 #include "crc16.h"
 #include "flash_layout.h"
-#include "log.h"
 #include "main.h"
 
 static const char *target_name(uint8_t target)
@@ -24,13 +24,13 @@ static void boot_stay(const char *reason)
 {
   uint32_t count = 0U;
 
-  log_printf("[BOOT] stay: %s\r\n", reason);
+  boot_log_printf("[BOOT] stay: %s\r\n", reason);
   for (;;) {
     HAL_GPIO_TogglePin(BOOT_LED_GPIO_Port, BOOT_LED_Pin);
     HAL_Delay(500U);
     if (++count >= 2U) {
       count = 0U;
-      log_printf("[BOOT] stay: %s\r\n", reason);
+      boot_log_printf("[BOOT] stay: %s\r\n", reason);
     }
   }
 }
@@ -101,13 +101,13 @@ void boot_main_run(void)
   uint8_t copy_idx = 0U;
   const char *reason = "unknown";
 
-  log_printf("[BOOT] BusOTA bootloader\r\n");
+  boot_log_printf("[BOOT] BusOTA bootloader\r\n");
 
   if (boot_meta_load(&meta, &copy_idx) != BOOT_META_OK) {
     boot_stay("no valid metadata");
   }
 
-  log_printf("[BOOT] meta copy=%u seq=%lu target=%s\r\n",
+  boot_log_printf("[BOOT] meta copy=%u seq=%lu target=%s\r\n",
              (unsigned int)copy_idx,
              (unsigned long)meta.seq,
              target_name(meta.boot_target));
@@ -116,11 +116,11 @@ void boot_main_run(void)
     boot_stay("boot_target != A");
   }
   if (!validate_app_a(&meta, &reason)) {
-    log_printf("[BOOT] image A invalid: %s\r\n", reason);
+    boot_log_printf("[BOOT] image A invalid: %s\r\n", reason);
     boot_stay("image A invalid");
   }
 
-  log_printf("[BOOT] image A ok size=%lu crc=0x%04X ver=v%u.%u.%u -> jump 0x%08lX\r\n",
+  boot_log_printf("[BOOT] image A ok size=%lu crc=0x%04X ver=v%u.%u.%u -> jump 0x%08lX\r\n",
              (unsigned long)meta.slot_a_size,
              (unsigned int)meta.slot_a_crc16,
              (unsigned int)meta.slot_a_ver_major,

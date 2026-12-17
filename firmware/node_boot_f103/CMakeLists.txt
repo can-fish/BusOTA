@@ -48,10 +48,10 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    App/Src/boot_log.c
     App/Src/boot_flash.c
     App/Src/boot_meta.c
     App/Src/boot_main.c
-    ../common/Src/log.c
     ../common/Src/crc16.c
 )
 

@@ -23,7 +23,6 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "log.h"
 #include "boot_main.h"
 /* USER CODE END Includes */
 
@@ -56,10 +55,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void uart_log_sink(const uint8_t *buf, uint16_t len)
-{
-  (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 100U);
-}
+
 /* USER CODE END 0 */
 
 /**
@@ -93,7 +89,6 @@ int main(void)
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-  log_init(uart_log_sink);
   boot_main_run();
   /* USER CODE END 2 */
 
