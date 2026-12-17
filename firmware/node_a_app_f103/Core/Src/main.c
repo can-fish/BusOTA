@@ -26,7 +26,12 @@
 #include "can.h"
 #include "log.h"
 #include "bsp_can.h"
+#include "can_proto.h"
 #include "app_node_proto.h"
+#include "app_update.h"
+#include "app_flash.h"
+#include "ota_proto.h"
+#include "flash_layout.h"
 #include "version.h"
 /* USER CODE END Includes */
 
@@ -63,6 +68,31 @@ static void uart_log_sink(const uint8_t *buf, uint16_t len)
 {
   (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 100U);
 }
+
+static int ota_flash_check_b(uint32_t size, uint16_t crc16)
+{
+  return ota_proto_check_image((const uint8_t *)FLASH_APP_B_START, size, crc16);
+}
+
+static int ota_meta_save_b(uint32_t size, uint16_t crc16,
+                           uint8_t ver_major, uint8_t ver_minor, uint8_t ver_patch)
+{
+  return app_flash_save_meta_b(size, crc16, ver_major, ver_minor, ver_patch);
+}
+
+static void ota_reset_mcu(void)
+{
+  NVIC_SystemReset();
+}
+
+static const app_update_port_t ota_update_port = {
+  app_flash_begin_update,
+  app_flash_write_b,
+  ota_flash_check_b,
+  ota_meta_save_b,
+  bsp_can_send,
+  ota_reset_mcu
+};
 /* USER CODE END 0 */
 
 /**
@@ -100,6 +130,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   uint32_t next_status_tick;
   uint32_t last_led_tx;
+  uint8_t last_ota_state;
 
   log_init(uart_log_sink);
 
@@ -117,6 +148,8 @@ int main(void)
                       BUSOTA_FW_VERSION_PATCH,
                       bsp_can_send,
                       HAL_GetTick());
+  app_update_init(&ota_update_port, BUSOTA_NODE_ID_NODE_A, HAL_GetTick());
+  last_ota_state = (uint8_t)app_update_state();
   log_printf("[BOOT] NODE-A v%u.%u.%u PCLK1=%lu CAN=init ok mode=normal id=0x%02X\r\n",
              BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
              BUSOTA_FW_VERSION_PATCH,
@@ -135,11 +168,22 @@ int main(void)
     can_frame_t rx_frame;
     const bsp_can_stat_t *stat;
     uint32_t tx_now;
+    uint8_t ota_state;
 
     bsp_can_poll();
 
-    /* 总线上的 0x100 心跳是共享 ID，节点也要排空接收队列，避免 RX 缓冲堆满 */
+    /* 排空接收队列：OTA 帧交给 app_update，其余（如 0x100 心跳）直接丢弃 */
     while (bsp_can_recv(&rx_frame)) {
+      app_update_handle_frame(&rx_frame, now);
+    }
+    app_update_poll(now);
+    ota_state = (uint8_t)app_update_state();
+    if (ota_state != last_ota_state) {
+      last_ota_state = ota_state;
+      app_node_proto_set_state(ota_state == (uint8_t)APP_UPDATE_IDLE
+                                   ? (uint8_t)CAN_PROTO_STATE_APP
+                                   : (uint8_t)CAN_PROTO_STATE_OTA);
+      log_printf("[NODE-A] OTA state=%u\r\n", (unsigned int)ota_state);
     }
 
     app_node_proto_poll(now);

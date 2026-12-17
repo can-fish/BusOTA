@@ -41,18 +41,20 @@ static void flash_lock(void)
   FLASH->CR |= FLASH_CR_LOCK;
 }
 
+static int region_contains(uint32_t addr, uint32_t len,
+                           uint32_t start, uint32_t size)
+{
+  if (len == 0U || addr < start || addr >= (start + size)) {
+    return 0;
+  }
+  return len <= ((start + size) - addr);
+}
+
 int boot_flash_writable(uint32_t addr, uint32_t len)
 {
-  if (len == 0U) {
-    return 0;
-  }
-  if (addr < FLASH_META_START || addr >= FLASH_META_END) {
-    return 0;
-  }
-  if (len > (FLASH_META_END - addr)) {
-    return 0;
-  }
-  return 1;
+  return region_contains(addr, len, FLASH_META_START, FLASH_META_SIZE) ||
+         region_contains(addr, len, FLASH_APP_A_START, FLASH_APP_A_SIZE) ||
+         region_contains(addr, len, FLASH_APP_B_START, FLASH_APP_B_SIZE);
 }
 
 int boot_flash_erase_page(uint32_t addr)
@@ -62,8 +64,7 @@ int boot_flash_erase_page(uint32_t addr)
   int ret;
 
   if ((addr % FLASH_LAYOUT_PAGE_SIZE) != 0U ||
-      addr < FLASH_META_START ||
-      addr > (FLASH_META_END - FLASH_LAYOUT_PAGE_SIZE)) {
+      !boot_flash_writable(addr, FLASH_LAYOUT_PAGE_SIZE)) {
     return BOOT_FLASH_ERR_PARAM;
   }
 
