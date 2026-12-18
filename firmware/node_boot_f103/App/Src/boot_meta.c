@@ -65,6 +65,15 @@ int boot_meta_encode(const boot_meta_t *meta, uint8_t *out, uint32_t out_len)
         meta->slot_b_size > FLASH_APP_B_SIZE) {
         return BOOT_META_ERR_SIZE;
     }
+    if (meta->slot_a_state > BOOT_SLOT_STATE_TRIAL ||
+        meta->slot_b_state > BOOT_SLOT_STATE_TRIAL) {
+        return BOOT_META_ERR_STATE;
+    }
+    if (meta->swap_dir > BOOT_SWAP_DIR_ROLLBACK ||
+        meta->swap_stage > BOOT_SWAP_STAGE_SCRATCH_TO_B ||
+        meta->copy_progress > BOOT_SWAP_PAGES) {
+        return BOOT_META_ERR_PARAM;
+    }
 
     memset(out, 0, BOOT_META_SIZE);
     put_u32(out, BOOT_META_OFF_MAGIC, BOOT_META_MAGIC);
@@ -72,6 +81,7 @@ int boot_meta_encode(const boot_meta_t *meta, uint8_t *out, uint32_t out_len)
     put_u16(out, BOOT_META_OFF_SIZE, (uint16_t)BOOT_META_SIZE);
     put_u32(out, BOOT_META_OFF_SEQ, meta->seq);
     out[BOOT_META_OFF_TARGET] = meta->boot_target;
+    out[BOOT_META_OFF_TRIAL_BOOTS] = meta->trial_boots;
     out[BOOT_META_OFF_A_STATE] = meta->slot_a_state;
     out[BOOT_META_OFF_B_STATE] = meta->slot_b_state;
     put_u32(out, BOOT_META_OFF_A_SIZE, meta->slot_a_size);
@@ -84,6 +94,8 @@ int boot_meta_encode(const boot_meta_t *meta, uint8_t *out, uint32_t out_len)
     out[BOOT_META_OFF_B_VER_MAJOR] = meta->slot_b_ver_major;
     out[BOOT_META_OFF_B_VER_MINOR] = meta->slot_b_ver_minor;
     out[BOOT_META_OFF_B_VER_PATCH] = meta->slot_b_ver_patch;
+    out[BOOT_META_OFF_SWAP_STAGE] = meta->swap_stage;
+    out[BOOT_META_OFF_SWAP_DIR] = meta->swap_dir;
     put_u32(out, BOOT_META_OFF_COPY_PROGRESS, meta->copy_progress);
 
     crc = crc16_ccitt(out, (uint16_t)BOOT_META_CRC_LEN);
@@ -120,6 +132,7 @@ int boot_meta_decode(const uint8_t *buf, uint32_t len, boot_meta_t *meta)
     memset(meta, 0, sizeof(*meta));
     meta->seq = get_u32(buf, BOOT_META_OFF_SEQ);
     meta->boot_target = target;
+    meta->trial_boots = buf[BOOT_META_OFF_TRIAL_BOOTS];
     meta->slot_a_state = buf[BOOT_META_OFF_A_STATE];
     meta->slot_b_state = buf[BOOT_META_OFF_B_STATE];
     meta->slot_a_size = get_u32(buf, BOOT_META_OFF_A_SIZE);
@@ -132,7 +145,18 @@ int boot_meta_decode(const uint8_t *buf, uint32_t len, boot_meta_t *meta)
     meta->slot_b_ver_major = buf[BOOT_META_OFF_B_VER_MAJOR];
     meta->slot_b_ver_minor = buf[BOOT_META_OFF_B_VER_MINOR];
     meta->slot_b_ver_patch = buf[BOOT_META_OFF_B_VER_PATCH];
+    meta->swap_stage = buf[BOOT_META_OFF_SWAP_STAGE];
+    meta->swap_dir = buf[BOOT_META_OFF_SWAP_DIR];
     meta->copy_progress = get_u32(buf, BOOT_META_OFF_COPY_PROGRESS);
+    if (meta->slot_a_state > BOOT_SLOT_STATE_TRIAL ||
+        meta->slot_b_state > BOOT_SLOT_STATE_TRIAL) {
+        return BOOT_META_ERR_STATE;
+    }
+    if (meta->swap_dir > BOOT_SWAP_DIR_ROLLBACK ||
+        meta->swap_stage > BOOT_SWAP_STAGE_SCRATCH_TO_B ||
+        meta->copy_progress > BOOT_SWAP_PAGES) {
+        return BOOT_META_ERR_PARAM;
+    }
     return BOOT_META_OK;
 }
 

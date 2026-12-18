@@ -28,7 +28,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
-# Bootloader 必须装入 8KB FLASH：Debug 构建也使用 -Os
+# Bootloader 必须装入 10KB FLASH（W6：Boot 10K + Meta 2K，App A 起始不变）：Debug 构建也使用 -Os
 set(CMAKE_C_FLAGS_DEBUG "-Os -g3")
 
 # Enable CMake support for ASM and C languages
@@ -64,8 +64,13 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # Add project symbols (macros)
+# W6 硬件掉电测试 hold 窗口（默认 0=关闭；1=A->scratch 2=B->A 3=scratch->B 4=最终提交前）
+set(BUSOTA_TEST_HOLD_STAGE 0 CACHE STRING "W6 test: swap stage to hold (0=off)")
+set(BUSOTA_TEST_HOLD_PAGE 0 CACHE STRING "W6 test: swap page to hold")
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
+    BUSOTA_TEST_HOLD_STAGE=${BUSOTA_TEST_HOLD_STAGE}U
+    BUSOTA_TEST_HOLD_PAGE=${BUSOTA_TEST_HOLD_PAGE}U
 )
 
 # Remove wrong libob.a library dependency when using cpp files

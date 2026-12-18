@@ -17,9 +17,10 @@
 #define CAN_PROTO_HEARTBEAT_DATA_LEN 6U /* CRC 之前的负载长度 */
 
 typedef enum {
-    CAN_PROTO_STATE_BOOT = 0U,
-    CAN_PROTO_STATE_APP  = 1U,
-    CAN_PROTO_STATE_OTA  = 2U
+    CAN_PROTO_STATE_BOOT  = 0U,
+    CAN_PROTO_STATE_APP   = 1U,
+    CAN_PROTO_STATE_OTA   = 2U,
+    CAN_PROTO_STATE_TRIAL = 3U /* W6：新固件试运行未确认，网关不得据此判升级成功 */
 } can_proto_state_t;
 
 /* 心跳帧负载布局（DLC = 8，多字节字段小端）：

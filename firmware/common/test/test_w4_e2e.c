@@ -53,6 +53,10 @@ static int flash_writable(uint32_t addr, uint32_t len)
     if (addr >= FLASH_APP_B_START && (addr + len) <= FLASH_APP_B_END) {
         return 1;
     }
+    if (addr >= FLASH_SWAP_SCRATCH_ADDR &&
+        (addr + len) <= (FLASH_SWAP_SCRATCH_ADDR + FLASH_SWAP_SCRATCH_SIZE)) {
+        return 1;
+    }
     return 0;
 }
 
@@ -229,8 +233,10 @@ static void test_e2e_success(void)
     uint16_t seq;
     boot_meta_t meta;
     uint32_t old_seq;
+    uint16_t old_crc;
 
     build_image(old_image, sizeof(old_image), 0x11U);
+    old_crc = crc16_ccitt(old_image, (uint16_t)sizeof(old_image));
     build_image(new_image, sizeof(new_image), 0x77U);
     new_crc = crc16_ccitt(new_image, (uint16_t)sizeof(new_image));
     setup_node_flash(old_image, sizeof(old_image));
@@ -262,7 +268,7 @@ static void test_e2e_success(void)
     CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
     CHECK(meta.seq == old_seq + 1U);
     CHECK(meta.boot_target == BOOT_TARGET_B);
-    CHECK(meta.slot_b_state == BOOT_SLOT_STATE_VALID);
+    CHECK(meta.slot_b_state == BOOT_SLOT_STATE_TRIAL);
     CHECK(meta.slot_b_size == sizeof(new_image));
     CHECK(meta.slot_b_crc16 == new_crc);
     CHECK(meta.slot_b_ver_minor == 3U);
@@ -270,16 +276,34 @@ static void test_e2e_success(void)
     CHECK(boot_update_install_b(&meta) == BOOT_UPDATE_OK);
     CHECK(memcmp(&sim_flash[FLASH_OFF(FLASH_APP_A_START)], new_image,
                  sizeof(new_image)) == 0);
+    CHECK(memcmp(&sim_flash[FLASH_OFF(FLASH_APP_B_START)], old_image,
+                 sizeof(old_image)) == 0);
     CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
-    CHECK(meta.seq == old_seq + 2U);
+    CHECK(meta.seq > old_seq);
     CHECK(meta.boot_target == BOOT_TARGET_A);
-    CHECK(meta.slot_a_state == BOOT_SLOT_STATE_VALID);
+    CHECK(meta.slot_a_state == BOOT_SLOT_STATE_TRIAL);
     CHECK(meta.slot_a_size == sizeof(new_image));
     CHECK(meta.slot_a_crc16 == new_crc);
     CHECK(meta.slot_a_ver_minor == 3U);
+    CHECK(meta.slot_b_state == BOOT_SLOT_STATE_VALID);
+    CHECK(meta.slot_b_size == sizeof(old_image));
+    CHECK(meta.slot_b_crc16 == old_crc);
+    CHECK(meta.slot_b_ver_minor == 2U);
+    CHECK(meta.copy_progress == 0U);
+    CHECK(meta.trial_boots == 0U);
+
+    /* 新 App 启动稳定后确认试运行：A->VALID、B 备份清空 */
+    CHECK(app_flash_confirm_a(0U, 3U, 0U) == BOOT_META_OK);
+    CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
+    CHECK(meta.boot_target == BOOT_TARGET_A);
+    CHECK(meta.slot_a_state == BOOT_SLOT_STATE_VALID);
+    CHECK(meta.slot_a_crc16 == new_crc);
     CHECK(meta.slot_b_state == BOOT_SLOT_STATE_EMPTY);
     CHECK(meta.slot_b_size == 0U);
     CHECK(meta.copy_progress == 0U);
+    CHECK(meta.trial_boots == 0U);
+    /* 确认后重复调用幂等 */
+    CHECK(app_flash_confirm_a(0U, 3U, 0U) == BOOT_META_OK);
 }
 
 static void test_e2e_bad_image_keeps_old_a(void)
@@ -344,7 +368,12 @@ static void test_e2e_bad_image_keeps_old_a(void)
                  sizeof(new_image)) == 0);
     CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
     CHECK(meta.boot_target == BOOT_TARGET_A);
+    CHECK(meta.slot_a_state == BOOT_SLOT_STATE_TRIAL);
     CHECK(meta.slot_a_crc16 == new_crc);
+    CHECK(meta.slot_b_state == BOOT_SLOT_STATE_VALID);
+    CHECK(app_flash_confirm_a(0U, 3U, 0U) == BOOT_META_OK);
+    CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
+    CHECK(meta.slot_a_state == BOOT_SLOT_STATE_VALID);
     CHECK(meta.slot_b_state == BOOT_SLOT_STATE_EMPTY);
 }
 

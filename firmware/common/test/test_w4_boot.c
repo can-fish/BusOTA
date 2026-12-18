@@ -54,6 +54,10 @@ static int flash_writable(uint32_t addr, uint32_t len)
     if (addr >= FLASH_APP_B_START && (addr + len) <= FLASH_APP_B_END) {
         return 1;
     }
+    if (addr >= FLASH_SWAP_SCRATCH_ADDR &&
+        (addr + len) <= (FLASH_SWAP_SCRATCH_ADDR + FLASH_SWAP_SCRATCH_SIZE)) {
+        return 1;
+    }
     return 0;
 }
 
@@ -162,7 +166,7 @@ static void setup_target_b(const uint8_t *image, uint32_t size, uint16_t crc,
     meta->slot_b_ver_major = 0U;
     meta->slot_b_ver_minor = 3U;
     meta->slot_b_ver_patch = 0U;
-    meta->copy_progress = 0x12345678U;
+    meta->copy_progress = 0U;
 }
 
 static int a_matches(const uint8_t *image, uint32_t size)

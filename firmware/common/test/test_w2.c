@@ -308,6 +308,18 @@ static void test_gateway_monitor(void)
     CHECK(app_gateway_report_count() == 3U);
     CHECK(capture_has("[NET] NODE-A ver=v1.2.3 id=0x01 state=OTA online=1 age=100ms hb=3 last_seq=2 bad=0\r\n"));
     CHECK(capture_has("[NET] NODE-B ver=v1.2.3 id=0x02 state=OTA online=1 age=50ms hb=3 last_seq=7 bad=2\r\n"));
+
+    /* W6 试运行状态 TRIAL 显示 */
+    make_hb_frame(&frame, BUSOTA_NODE_ID_NODE_A, 1U, 2U, 4U, CAN_PROTO_STATE_TRIAL, 3U);
+    app_gateway_handle_frame(&frame, 4900U);
+    make_hb_frame(&frame, BUSOTA_NODE_ID_NODE_B, 1U, 2U, 4U, CAN_PROTO_STATE_TRIAL, 8U);
+    app_gateway_handle_frame(&frame, 4950U);
+
+    capture_reset();
+    app_gateway_poll(5000U);
+    CHECK(app_gateway_report_count() == 4U);
+    CHECK(capture_has("[NET] NODE-A ver=v1.2.4 id=0x01 state=TRIAL online=1 age=100ms hb=4 last_seq=3 bad=0\r\n"));
+    CHECK(capture_has("[NET] NODE-B ver=v1.2.4 id=0x02 state=TRIAL online=1 age=50ms hb=4 last_seq=8 bad=2\r\n"));
 }
 
 int main(void)

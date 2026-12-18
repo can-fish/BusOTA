@@ -1,6 +1,6 @@
 # BusOTA — 车载多节点 OTA 固件分发原型
 
-![status](https://img.shields.io/badge/status-双节点OTA%2B断点续传实现完成-brightgreen)
+![status](https://img.shields.io/badge/status-双节点OTA%2B断点续传%2B自动回滚完成-brightgreen)
 ![mcu](https://img.shields.io/badge/MCU-STM32F407%20%2B%20STM32F103-blue)
 ![bus](https://img.shields.io/badge/Bus-CAN%20500kbps-green)
 
@@ -23,7 +23,7 @@
 | 单节点 OTA | 串口发 `.bin` → 网关 → CAN → 节点 A/B 写 B → 校验 → 搬运 A → 重启生效（W4 单节点硬件验收通过） | 待补 |
 | 双节点 OTA | 一次上传 `node=AB`，网关依次升级 A、B 并等待两节点重启后版本校验一致（完成并通过硬件验收） | 待补 |
 | 断点续传 | 升级中拔掉 CAN 线，插回后从断点继续，最终两节点版本一致（实现完成、主机测试通过，待硬件验收） | 待补 |
-| 失败回滚 | 下发坏固件，节点自动回滚旧版本继续工作（W6 规划） | 待补 |
+| 失败回滚 | 下发坏固件，节点自动回滚旧版本继续工作（W6 硬件验收通过） | 待补 |
 
 ---
 
@@ -44,7 +44,7 @@ PC 上位机 (Python / Tkinter)
    节点 A F103      节点 B F103
    电机节点          人机节点
    TB6612 + 编码器   OLED + 按键
-   各自：Bootloader(8K) + App A(24K) + App B(24K) + 参数区(4K)
+   各自：Bootloader(10K) + Meta(2K) + App A(24K) + App B(24K) + 参数区(4K)
 ```
 
 **CAN 报文分配**
@@ -105,12 +105,12 @@ firmware/
 ├── common/              三块板共用的纯 C 模块（不依赖 HAL，可单测）
 │   ├── Inc/             can_frame.h log.h ringbuf.h crc16.h can_proto.h app_node_proto.h ota_proto.h app_update.h app_flash.h version.h flash_layout.h
 │   ├── Src/             ringbuf.c log.c crc16.c can_proto.c app_node_proto.c ota_proto.c app_update.c app_flash.c
-│   └── test/            test_w2/w3/w4/w4_node/w4_flash/w4_boot/w4_gateway/w4_e2e/w5_dual/w5_resume.c + run_host_tests.sh
-├── gateway_f407/        工程1  网关（HAL + FreeRTOS CMSIS_V2，HAL 时基 TIM6；FLASH 46192B/512KB，RAM 58344B/128KB）
+│   └── test/            test_w2/w3/w4/w4_node/w4_flash/w4_boot/w4_gateway/w4_e2e/w5_dual/w5_resume/w6_rollback.c + run_host_tests.sh
+├── gateway_f407/        工程1  网关（HAL + FreeRTOS CMSIS_V2，HAL 时基 TIM6；FLASH 46220B/512KB，RAM 58344B/128KB）
 │   └── App/             bsp_can  app_gateway  app_uart  app_ota_rx  app_ota_tx  app_ota_sched
-├── node_a_app_f103/     工程2  电机节点应用（链接 0x08003000，FLASH 19416B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
-├── node_b_app_f103/     工程3  人机节点应用（链接 0x08003000，FLASH 19416B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
-└── node_boot_f103/      工程4  Bootloader（FLASH 7640B/8KB，Flash 分区/元数据双备份/B->A 搬运/跳转 A 区）
+├── node_a_app_f103/     工程2  电机节点应用（链接 0x08003000，FLASH 20068B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update + 试运行确认）
+├── node_b_app_f103/     工程3  人机节点应用（链接 0x08003000，FLASH 20068B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update + 试运行确认）
+└── node_boot_f103/      工程4  Bootloader（FLASH 9424B/10KB，Flash 分区/元数据 v2 双备份/A-B swap/试运行计数/自动回滚/跳转 A 区）
 tools/
 ├── meta_tool.py         元数据镜像生成（W3）
 ├── ota_tool.py          上位机行协议/分块/CRC/重发/进度（支持 node=A/B/AB）
@@ -121,11 +121,11 @@ tools/
 
 | 区域 | 起始地址 | 大小 |
 |---|---|---|
-| Bootloader | 0x08000000 | 8K |
-| 元数据（双备份） | 0x08002000 | 4K |
+| Bootloader | 0x08000000 | 10K |
+| 元数据（双备份） | 0x08002800 | 2K |
 | App A（运行区） | 0x08003000 | 24K |
 | App B（升级区） | 0x08009000 | 24K |
-| 参数区 | 0x0800F000 | 4K |
+| 参数区 | 0x0800F000 | 4K（末页 0x0800FC00 为 swap scratch） |
 
 ---
 
@@ -140,8 +140,8 @@ tools/
 5. Run 配置选 `OpenOCD Download & Run`
    - F407：`-f interface/stlink.cfg -f target/stm32f4x.cfg`
    - F103：`-f interface/stlink.cfg -f target/stm32f1x.cfg`
-6. 主机单测：`bash firmware/common/test/run_host_tests.sh`（当前 W2 `86/86`、W3 `88/88`、W4 `299/299`、NODE `1001/1001`、FLASH `72/72`、BOOT `161/161`、GATEWAY `89/89`、W5 DUAL `197/197`、W5 RESUME `245/245`、E2E `4585/4585`）；上位机工具自测：`python tools/test_ota_tool.py`（`10/10`）
-7. 节点三件套烧录顺序：Bootloader ELF → 0x08000000，节点 App ELF → 0x08003000，元数据 `meta.bin`（`tools/meta_tool.py` 生成）→ 0x08002000；节点 App 不能脱离 Bootloader/元数据单独运行
+6. 主机单测：`bash firmware/common/test/run_host_tests.sh`（当前 W2 `89/89`、W3 `99/99`、W4 `299/299`、NODE `1001/1001`、FLASH `75/75`、BOOT `161/161`、GATEWAY `89/89`、W5 DUAL `197/197`、W5 RESUME `245/245`、E2E `4604/4604`、W6 ROLLBACK `9842/9842`）；上位机工具自测：`python tools/test_ota_tool.py`（`10/10`）
+7. 节点三件套烧录顺序：Bootloader ELF → 0x08000000（10KB 布局），节点 App ELF → 0x08003000，元数据 `meta.bin`（`tools/meta_tool.py --copy both` 生成，2KB）→ 0x08002800；W6 新布局与旧 v1 元数据不兼容，升级 W6 固件前需用 ST-Link 重刷三件套；节点 App 不能脱离 Bootloader/元数据单独运行
 8. 节点 A OTA 初始镜像需包含 `app_update`（v0.2.0）；升级镜像可独立配置版本后编译：
    ```bash
    cd firmware/node_a_app_f103
@@ -195,6 +195,11 @@ tools/
   - 网关 `app_ota_tx` 新增 `WAIT_LINK`/`RESUME`：超时不再发 ABORT，每 500ms START 探测并按节点 `next_seq` 恢复；END 响应丢失通过心跳目标版本或重发 END 收敛；`flush_tx` 清空旧发送队列与 CAN 邮箱；`target_confirmed` 确认已重启到目标版本。
   - 上位机显示断链/断点恢复进度，最终等待默认无限且不自动中止网关；新增 `test_w5_resume.c`（`245/245`），主机全量测试、Python 测试（`10/10`）与四工程构建通过；节点 A/B FLASH 均 `19416B/24KB`，网关 FLASH `46192B/512KB`、RAM `58344B/128KB`。
   - 已完成断点续传主机测试、工具测试与四工程构建验证；硬件拔线验收待执行。
+- **W6 回滚（硬件验收通过，2026-12-18 用户确认）**：
+  - 分区调整 Boot 10K + Meta 2K（copy0 0x08002800 / copy1 0x08002C00），App A/B/Param 地址不变；元数据 v2 增加 `trial_boots`、`swap_stage`、`swap_dir`、swap 页进度与 `TRIAL` 状态。
+  - 节点 App END 写 `target=B`/`B=TRIAL`；启动并稳定运行 1s 后调用 `app_flash_confirm_a` 将 A 转 VALID 并清 B 备份；确认前心跳上报 `TRIAL`，网关 verify 只认 `APP`。
+  - Bootloader 对有效旧 A 做 24 页 A/B swap（Param 末页 scratch + 元数据逐阶段日志，掉电可续跑）；A 试运行最多 3 次，超限或校验失败自动反向 swap 回滚旧版本。
+  - 网关 verify 超时 10s→15s；新增 `test_w6_rollback.c`（`9842/9842`，含安装/回滚全部 flash 操作点逐点掉电注入）；节点 A/B FLASH 均 `20068B/24KB`，Bootloader `9424B/10KB`，网关 `46220B/512KB`；硬件验收步骤见 `docs/07-W6-回滚与破坏性测试调试记录.md`。
 
 ---
 
@@ -203,7 +208,7 @@ tools/
 - STM32F103 为单 Bank Flash，**升级的节点自身会停机重启**；网关与其他节点不中断。硬件双 Bank 无缝升级需要 Traveo II 这类芯片，属于后续升级方向。
 - 协议为自研简化版，未实现 ISO 14229 完整服务集与安全访问。
 - 节点应用当前 CAN/外设仍使用 HAL（STM32 的 bxCAN 无 LL 驱动），后续按 24KB 实测裁剪 GPIO/USART/TIM 为 LL。
-- 节点 Bootloader 当前占 7640B/8192B（余量 552B）；W6 回滚逻辑扩展前需继续精简日志/驱动或裁剪代码。
+- 节点 Bootloader 当前占 9424B/10KB（余量 816B）；W6 将 Meta 从 4KB 缩为 2KB、Boot 扩为 10KB，元数据升级为 v2（旧 v1 元数据拒绝，需 ST-Link 重刷基线）；首次安装（A 无有效旧镜像）仍覆盖拷贝 B->A、不做 trial；swap 每页 3 次元数据保存，硬件验收已通过（2026-12-18）。
 - 已支持双节点 OTA 与拔 CAN 线后的断点续传；尚未实现网关/节点掉电重启后的持久化续传（网关镜像缓存仍为 RAM 单份，节点无持久化进度；重启后最多从 `next_seq=0` 重写）；`tx_busy` 期间不接受新 BEGIN；网关 USART1 RX 中断在 `app_uart_init()` 中运行时使能（`.ioc` 未加 USART1 NVIC 项，CubeMX 重新生成不影响该自写代码）。
 
 ---

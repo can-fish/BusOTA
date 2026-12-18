@@ -29,7 +29,7 @@ typedef struct {
 
 /* 双节点调度：开始下发前等待目标节点心跳上线；下发完成后等待节点重启并上报目标版本 */
 #define APP_OTA_PREFLIGHT_TIMEOUT_MS 3000U
-#define APP_OTA_VERIFY_TIMEOUT_MS 10000U
+#define APP_OTA_VERIFY_TIMEOUT_MS 15000U
 
 /* 断点续传：END 响应丢失后等待节点重启心跳的宽限时间（避免把已升级节点误判为重启回 0） */
 #define APP_OTA_END_CONFIRM_GRACE_MS 300U

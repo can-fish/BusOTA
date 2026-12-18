@@ -96,12 +96,52 @@ int app_flash_save_meta_b(uint32_t size, uint16_t crc16,
     return ret;
   }
   meta.boot_target = BOOT_TARGET_B;
-  meta.slot_b_state = BOOT_SLOT_STATE_VALID;
+  meta.slot_b_state = BOOT_SLOT_STATE_TRIAL;
   meta.slot_b_size = size;
   meta.slot_b_crc16 = crc16;
   meta.slot_b_ver_major = ver_major;
   meta.slot_b_ver_minor = ver_minor;
   meta.slot_b_ver_patch = ver_patch;
+  meta.trial_boots = 0U;
+  meta.swap_stage = BOOT_SWAP_STAGE_IDLE;
+  meta.swap_dir = BOOT_SWAP_DIR_NONE;
   meta.copy_progress = 0U;
+  return boot_meta_save(&meta);
+}
+
+int app_flash_confirm_a(uint8_t ver_major, uint8_t ver_minor, uint8_t ver_patch)
+{
+  boot_meta_t meta;
+  int ret;
+
+  ret = boot_meta_load(&meta, NULL);
+  if (ret != BOOT_META_OK) {
+    return ret;
+  }
+  if (meta.boot_target != BOOT_TARGET_A) {
+    return BOOT_META_ERR_TARGET;
+  }
+  if (meta.slot_a_state == BOOT_SLOT_STATE_VALID) {
+    return BOOT_META_OK;
+  }
+  if (meta.slot_a_state != BOOT_SLOT_STATE_TRIAL) {
+    return BOOT_META_ERR_STATE;
+  }
+  if (meta.slot_a_ver_major != ver_major ||
+      meta.slot_a_ver_minor != ver_minor ||
+      meta.slot_a_ver_patch != ver_patch) {
+    return BOOT_META_ERR_VERSION;
+  }
+  meta.slot_a_state = BOOT_SLOT_STATE_VALID;
+  meta.trial_boots = 0U;
+  meta.swap_stage = BOOT_SWAP_STAGE_IDLE;
+  meta.swap_dir = BOOT_SWAP_DIR_NONE;
+  meta.copy_progress = 0U;
+  meta.slot_b_state = BOOT_SLOT_STATE_EMPTY;
+  meta.slot_b_size = 0U;
+  meta.slot_b_crc16 = 0U;
+  meta.slot_b_ver_major = 0U;
+  meta.slot_b_ver_minor = 0U;
+  meta.slot_b_ver_patch = 0U;
   return boot_meta_save(&meta);
 }

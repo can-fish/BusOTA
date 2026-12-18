@@ -2,9 +2,9 @@
 """BusOTA W3 metadata image generator.
 
 生成可烧写到 STM32F103 元数据区的镜像：
-  - copy0 位于 0x08002000，copy1 位于 0x08002400，各占 1KB 页
-  - 元数据为固定 64 字节小端布局，末尾带 CRC16-CCITT
-  - --copy both 输出 4KB 区域镜像：copy0=seq，copy1=seq+1（copy1 更新）
+  - W6 布局：copy0 位于 0x08002800，copy1 位于 0x08002C00，各占 1KB 页
+  - 元数据为固定 64 字节小端布局（v2），末尾带 CRC16-CCITT
+  - --copy both 输出 2KB 区域镜像：copy0=seq，copy1=seq+1（copy1 更新）
 """
 
 import argparse
@@ -13,18 +13,19 @@ import sys
 from pathlib import Path
 
 FLASH_PAGE_SIZE = 1024
-FLASH_META_REGION_SIZE = 4096
+FLASH_META_REGION_SIZE = 2048
 FLASH_APP_A_SIZE = 24 * 1024
 FLASH_APP_B_SIZE = 24 * 1024
 
 BOOT_META_MAGIC = 0x41544F42  # "BOTA" little-endian
-BOOT_META_VERSION = 1
+BOOT_META_VERSION = 2
 BOOT_META_SIZE = 64
 BOOT_META_CRC_LEN = 62
 
 BOOT_TARGETS = {"a": 0, "b": 1, "none": 0xFF}
 BOOT_SLOT_EMPTY = 0
 BOOT_SLOT_VALID = 1
+BOOT_SLOT_TRIAL = 2
 
 
 def crc16_ccitt(data: bytes) -> int:
@@ -101,7 +102,7 @@ def main() -> int:
     parser.add_argument("--version", type=parse_version, default=(0, 2, 0),
                         help="固件版本 major.minor.patch（默认 0.2.0）")
     parser.add_argument("--copy", choices=("0", "1", "both"), default="0",
-                        help="输出哪份副本：0=copy0 1KB，1=copy1 1KB，both=4KB 区域（默认 0）")
+                        help="输出哪份副本：0=copy0 1KB，1=copy1 1KB，both=2KB 区域（默认 0）")
     parser.add_argument("--out", type=Path, required=True, help="输出镜像路径")
     args = parser.parse_args()
 
