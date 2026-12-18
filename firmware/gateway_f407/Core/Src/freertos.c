@@ -68,6 +68,7 @@ static osMessageQueueId_t ota_ack_queue;
 static app_ota_rx_t ota_rx_state;
 static uint8_t ota_image_buf[OTA_PROTO_MAX_IMAGE_SIZE];
 static volatile uint8_t ota_flush_tx_request;
+static const app_ota_job_t *ota_progress_job;
 /* USER CODE END Variables */
 /* Definitions for log */
 osThreadId_t logHandle;
@@ -117,6 +118,10 @@ static int ota_tx_target_confirmed(void *ctx, uint8_t node_id,
                                    uint8_t ver_major, uint8_t ver_minor,
                                    uint8_t ver_patch);
 static void ota_tx_flush_tx(void *ctx);
+static void ota_tx_progress(void *ctx, uint8_t node_id, uint8_t percent);
+static void ota_progress_send(uint8_t state, uint8_t active_node,
+                              uint8_t percent, uint8_t err,
+                              const app_ota_job_t *job);
 static const app_ota_tx_io_t ota_tx_io = {
   ota_tx_send,
   ota_tx_recv,
@@ -126,7 +131,8 @@ static const app_ota_tx_io_t ota_tx_io = {
   ota_now_ms,
   NULL,
   ota_tx_target_confirmed,
-  ota_tx_flush_tx
+  ota_tx_flush_tx,
+  ota_tx_progress
 };
 /* USER CODE END FunctionPrototypes */
 
@@ -324,7 +330,25 @@ void StartTask04(void *argument)
   for (;;) {
     app_ota_job_t job;
     if (osMessageQueueGet(ota_job_queue, &job, NULL, osWaitForever) == osOK) {
-      (void)app_ota_sched_run(&job, &sched_io);
+      int ret;
+
+      ota_progress_job = &job;
+      ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_SENDING, 0U, 0U, 0U, &job);
+      ret = app_ota_sched_run(&job, &sched_io);
+      if (ret == APP_OTA_SCHED_OK) {
+        uint8_t i;
+        /* 节点 B 升级重启后可能错过单帧 DONE，重复广播几次供新应用刷新界面 */
+        for (i = 0U; i < 3U; i++) {
+          ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_DONE, 0U, 100U, 0U,
+                            &job);
+          osDelay(100U);
+        }
+      } else {
+        uint8_t err = (ret < 0) ? (uint8_t)(-ret) : (uint8_t)ret;
+        ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_ERROR, 0U, 0U, err,
+                          &job);
+      }
+      ota_progress_job = NULL;
       app_ota_rx_tx_finished(&ota_rx_state);
     }
   }
@@ -419,6 +443,44 @@ static void ota_tx_log(void *ctx, const char *line)
   }
 }
 
+static void ota_progress_send(uint8_t state, uint8_t active_node,
+                              uint8_t percent, uint8_t err,
+                              const app_ota_job_t *job)
+{
+  ota_proto_progress_t progress;
+  can_frame_t frame;
+
+  if (job == NULL || ota_tx_queue == NULL) {
+    return;
+  }
+  memset(&progress, 0, sizeof(progress));
+  progress.state = state;
+  progress.active_node = active_node;
+  progress.percent = percent;
+  progress.err = err;
+  progress.ver_major = job->ver_major;
+  progress.ver_minor = job->ver_minor;
+  progress.ver_patch = job->ver_patch;
+  progress.node_mask = job->node_mask;
+  memset(&frame, 0, sizeof(frame));
+  frame.id = OTA_PROTO_CAN_ID_PROGRESS;
+  frame.dlc = OTA_PROTO_PROGRESS_DLC;
+  if (ota_proto_encode_progress(&progress, frame.data) != 0) {
+    return;
+  }
+  (void)ota_tx_send(NULL, &frame);
+}
+
+static void ota_tx_progress(void *ctx, uint8_t node_id, uint8_t percent)
+{
+  (void)ctx;
+  if (ota_progress_job == NULL) {
+    return;
+  }
+  ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_SENDING, node_id, percent,
+                    0U, ota_progress_job);
+}
+
 static uint32_t ota_now_ms(void *ctx)
 {
   (void)ctx;
@@ -438,6 +500,8 @@ static int ota_sched_node_online(uint8_t node_id, uint32_t now)
 static int ota_sched_tx_node(void *ctx, const app_ota_job_t *job, uint8_t node_id)
 {
   (void)ctx;
+  ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_SENDING, node_id, 0U, 0U,
+                    job);
   return app_ota_tx_run_node(job, node_id, &ota_tx_io);
 }
 
@@ -512,6 +576,8 @@ static int ota_sched_verify_node(void *ctx, uint8_t node_id,
   uint32_t hb_before = (node != NULL) ? node->rx_count : 0U;
   (void)ctx;
 
+  ota_progress_send((uint8_t)OTA_PROTO_PROGRESS_VERIFYING, node_id, 100U,
+                    0U, ota_progress_job);
   for (;;) {
     uint32_t now = HAL_GetTick();
 

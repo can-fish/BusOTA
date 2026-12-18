@@ -97,6 +97,26 @@ static int get_ids(uint8_t node_id, uint32_t *ctrl_id, uint32_t *data_id, uint32
     return 0;
 }
 
+static void report_progress(const app_ota_tx_io_t *io, uint8_t node_id,
+                            uint16_t base, uint16_t total,
+                            uint32_t *last_percent)
+{
+    uint32_t percent;
+
+    if (io->progress == NULL || last_percent == NULL || total == 0U) {
+        return;
+    }
+    percent = ((uint32_t)base * 100U) / (uint32_t)total;
+    if (percent > 100U) {
+        percent = 100U;
+    }
+    if (percent == *last_percent) {
+        return;
+    }
+    *last_percent = percent;
+    io->progress(io->ctx, node_id, (uint8_t)percent);
+}
+
 static int send_ctrl(const app_ota_tx_io_t *io, uint8_t node_id, uint8_t cmd,
                      const app_ota_job_t *job)
 {
@@ -354,6 +374,7 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
     int retries = 0;
     int started = 0;
     uint32_t last_decile = 0xFFFFFFFFU;
+    uint32_t last_percent = 0xFFFFFFFFU;
     int attempt;
     ota_proto_ack_t ack;
 
@@ -422,6 +443,7 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
         }
         next = base;
     }
+    report_progress(io, node_id, base, total, &last_percent);
 
     /* 数据窗口 + END；断链/END 丢失后可从外层循环重新进入 */
     for (;;) {
@@ -464,6 +486,8 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
                     base = new_base;
                     next = base;
                     retries = 0;
+                    report_progress(io, node_id, base, total,
+                                    &last_percent);
                     continue;
                 }
                 if (io->flush_acks != NULL) {
@@ -520,6 +544,7 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
                             (unsigned int)total);
                 }
             }
+            report_progress(io, node_id, base, total, &last_percent);
         }
 
         if (abort_requested(io) != 0) {

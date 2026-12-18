@@ -23,9 +23,12 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
 #include "can.h"
+#include "i2c.h"
 #include "log.h"
 #include "bsp_can.h"
+#include "bsp_oled.h"
 #include "can_proto.h"
 #include "app_node_proto.h"
 #include "app_update.h"
@@ -94,6 +97,70 @@ static const app_update_port_t ota_update_port = {
   bsp_can_send,
   ota_reset_mcu
 };
+
+static ota_proto_progress_t ui_progress;
+static uint8_t ui_progress_seen;
+static uint8_t ui_need_render;
+static uint8_t oled_ready;
+
+static char progress_node_char(uint8_t active_node)
+{
+  if (active_node == 1U) {
+    return 'A';
+  }
+  if (active_node == 2U) {
+    return 'B';
+  }
+  return '-';
+}
+
+static void ui_render(void)
+{
+  char line[32];
+
+  if (oled_ready == 0U) {
+    return;
+  }
+  bsp_oled_clear();
+  bsp_oled_draw_str(0U, 0U, "BusOTA NODE-B");
+  (void)snprintf(line, sizeof(line), "VER V%u.%u.%u",
+                 BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+                 BUSOTA_FW_VERSION_PATCH);
+  bsp_oled_draw_str(0U, 1U, line);
+
+  if (ui_progress_seen == 0U ||
+      ui_progress.state == (uint8_t)OTA_PROTO_PROGRESS_IDLE) {
+    bsp_oled_draw_str(0U, 3U, "OTA IDLE");
+    return;
+  }
+  if (ui_progress.state == (uint8_t)OTA_PROTO_PROGRESS_SENDING) {
+    if (ui_progress.active_node == 0U) {
+      bsp_oled_draw_str(0U, 3U, "OTA PREPARE");
+    } else {
+      (void)snprintf(line, sizeof(line), "OTA NODE %c %u%%",
+                     progress_node_char(ui_progress.active_node),
+                     (unsigned int)ui_progress.percent);
+      bsp_oled_draw_str(0U, 3U, line);
+    }
+    bsp_oled_draw_bar(0U, 5U, 100U, ui_progress.percent);
+  } else if (ui_progress.state == (uint8_t)OTA_PROTO_PROGRESS_VERIFYING) {
+    (void)snprintf(line, sizeof(line), "VERIFY NODE %c",
+                   progress_node_char(ui_progress.active_node));
+    bsp_oled_draw_str(0U, 3U, line);
+    bsp_oled_draw_bar(0U, 5U, 100U, 100U);
+  } else if (ui_progress.state == (uint8_t)OTA_PROTO_PROGRESS_DONE) {
+    (void)snprintf(line, sizeof(line), "UPGRADE OK V%u.%u.%u",
+                   (unsigned int)ui_progress.ver_major,
+                   (unsigned int)ui_progress.ver_minor,
+                   (unsigned int)ui_progress.ver_patch);
+    bsp_oled_draw_str(0U, 3U, line);
+    bsp_oled_draw_bar(0U, 5U, 100U, 100U);
+  } else {
+    (void)snprintf(line, sizeof(line), "OTA ERR %u",
+                   (unsigned int)ui_progress.err);
+    bsp_oled_draw_str(0U, 3U, line);
+  }
+}
 /* USER CODE END 0 */
 
 /**
@@ -128,6 +195,8 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART1_UART_Init();
+  MX_CAN_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   uint32_t next_status_tick;
   uint32_t last_led_tx;
@@ -135,6 +204,7 @@ int main(void)
   uint8_t trial_pending = 0U;
   uint8_t confirm_failed_logged = 0U;
   uint32_t confirm_tick;
+  uint32_t oled_retry_tick = 0U;
   boot_meta_t boot_meta;
 #if defined(BUSOTA_TEST_FAULT_NO_CONFIRM)
   uint32_t boot_tick = HAL_GetTick();
@@ -142,7 +212,6 @@ int main(void)
 
   log_init(uart_log_sink);
 
-  MX_CAN_Init();
   if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
     log_printf("[BOOT] NODE-B v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
                BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
@@ -176,6 +245,13 @@ int main(void)
              (unsigned long)HAL_RCC_GetPCLK1Freq(),
              (unsigned int)BUSOTA_NODE_ID_NODE_B);
 
+  oled_ready = (bsp_oled_init() == 0) ? 1U : 0U;
+  if (oled_ready == 0U) {
+    oled_retry_tick = HAL_GetTick() + 2000U;
+    log_printf("[NODE-B] OLED init failed\r\n");
+  }
+  ui_need_render = 1U;
+
   next_status_tick = HAL_GetTick() + 1000U;
   last_led_tx = 0U;
   /* USER CODE END 2 */
@@ -192,9 +268,19 @@ int main(void)
 
     bsp_can_poll();
 
-    /* 排空接收队列：OTA 帧交给 app_update，其余（如 0x100 心跳）直接丢弃 */
+    /* 排空接收队列：0x7F0 进度广播更新界面，其余 OTA 帧交给 app_update */
     while (bsp_can_recv(&rx_frame)) {
-      app_update_handle_frame(&rx_frame, now);
+      if (rx_frame.id == OTA_PROTO_CAN_ID_PROGRESS) {
+        ota_proto_progress_t progress;
+        if (ota_proto_decode_progress(rx_frame.data, rx_frame.dlc,
+                                      &progress) == 0) {
+          ui_progress = progress;
+          ui_progress_seen = 1U;
+          ui_need_render = 1U;
+        }
+      } else {
+        app_update_handle_frame(&rx_frame, now);
+      }
     }
     app_update_poll(now);
     ota_state = (uint8_t)app_update_state();
@@ -232,6 +318,25 @@ int main(void)
     }
 
     app_node_proto_poll(now);
+
+    if (oled_ready == 0U) {
+      if ((int32_t)(now - oled_retry_tick) >= 0) {
+        if (bsp_oled_init() == 0) {
+          oled_ready = 1U;
+          ui_need_render = 1U;
+          log_printf("[NODE-B] OLED recovered\r\n");
+        } else {
+          oled_retry_tick = now + 2000U;
+        }
+      }
+    }
+    if (oled_ready != 0U) {
+      if (ui_need_render != 0U) {
+        ui_render();
+        ui_need_render = 0U;
+      }
+      bsp_oled_poll(now);
+    }
 
 #if defined(BUSOTA_TEST_FAULT_NO_CONFIRM)
     if ((int32_t)(now - boot_tick) >= 300) {

@@ -638,7 +638,8 @@ static int gw_run_tx(const app_ota_job_t *job, uint8_t node_id)
         gw_now_ms,
         NULL,
         gw_target_confirmed,
-        gw_flush_tx
+        gw_flush_tx,
+        NULL
     };
 
     gw_node_id = node_id;
