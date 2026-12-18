@@ -11,7 +11,8 @@
 typedef enum {
   APP_UPDATE_IDLE = 0,
   APP_UPDATE_RECEIVING = 1,
-  APP_UPDATE_READY = 2
+  APP_UPDATE_READY = 2,
+  APP_UPDATE_PAUSED = 3 /* 链路超时挂起：保留会话与 B 区前缀，等待同参数 START 续传 */
 } app_update_state_t;
 
 /* 节点侧 OTA 端口：由具体工程注入 Flash/元数据/发送/复位实现，便于主机 mock 单测 */

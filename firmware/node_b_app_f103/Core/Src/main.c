@@ -32,6 +32,7 @@
 #include "app_flash.h"
 #include "ota_proto.h"
 #include "flash_layout.h"
+#include "boot_meta.h"
 #include "version.h"
 /* USER CODE END Includes */
 
@@ -131,6 +132,13 @@ int main(void)
   uint32_t next_status_tick;
   uint32_t last_led_tx;
   uint8_t last_ota_state;
+  uint8_t trial_pending = 0U;
+  uint8_t confirm_failed_logged = 0U;
+  uint32_t confirm_tick;
+  boot_meta_t boot_meta;
+#if defined(BUSOTA_TEST_FAULT_NO_CONFIRM)
+  uint32_t boot_tick = HAL_GetTick();
+#endif
 
   log_init(uart_log_sink);
 
@@ -150,6 +158,18 @@ int main(void)
                       HAL_GetTick());
   app_update_init(&ota_update_port, BUSOTA_NODE_ID_NODE_B, HAL_GetTick());
   last_ota_state = (uint8_t)app_update_state();
+  confirm_tick = HAL_GetTick() + APP_FLASH_CONFIRM_DELAY_MS;
+  if (boot_meta_load(&boot_meta, NULL) == BOOT_META_OK &&
+      boot_meta.boot_target == BOOT_TARGET_A &&
+      boot_meta.slot_a_state == BOOT_SLOT_STATE_TRIAL &&
+      boot_meta.slot_a_ver_major == BUSOTA_FW_VERSION_MAJOR &&
+      boot_meta.slot_a_ver_minor == BUSOTA_FW_VERSION_MINOR &&
+      boot_meta.slot_a_ver_patch == BUSOTA_FW_VERSION_PATCH) {
+    trial_pending = 1U;
+    app_node_proto_set_state((uint8_t)CAN_PROTO_STATE_TRIAL);
+    log_printf("[NODE-B] trial pending boot=%u\r\n",
+               (unsigned int)boot_meta.trial_boots);
+  }
   log_printf("[BOOT] NODE-B v%u.%u.%u PCLK1=%lu CAN=init ok mode=normal id=0x%02X\r\n",
              BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
              BUSOTA_FW_VERSION_PATCH,
@@ -180,13 +200,45 @@ int main(void)
     ota_state = (uint8_t)app_update_state();
     if (ota_state != last_ota_state) {
       last_ota_state = ota_state;
-      app_node_proto_set_state(ota_state == (uint8_t)APP_UPDATE_IDLE
-                                   ? (uint8_t)CAN_PROTO_STATE_APP
-                                   : (uint8_t)CAN_PROTO_STATE_OTA);
       log_printf("[NODE-B] OTA state=%u\r\n", (unsigned int)ota_state);
     }
 
+    if (trial_pending != 0U) {
+      if ((int32_t)(now - confirm_tick) >= 0 &&
+          app_node_proto_tx_count() > 0U) {
+        int cret = app_flash_confirm_a(BUSOTA_FW_VERSION_MAJOR,
+                                       BUSOTA_FW_VERSION_MINOR,
+                                       BUSOTA_FW_VERSION_PATCH);
+        if (cret == BOOT_META_OK) {
+          trial_pending = 0U;
+          app_node_proto_set_state(ota_state == (uint8_t)APP_UPDATE_IDLE
+                                       ? (uint8_t)CAN_PROTO_STATE_APP
+                                       : (uint8_t)CAN_PROTO_STATE_OTA);
+          log_printf("[APP] NODE-B trial confirmed v%u.%u.%u\r\n",
+                     BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
+                     BUSOTA_FW_VERSION_PATCH);
+        } else {
+          if (confirm_failed_logged == 0U) {
+            confirm_failed_logged = 1U;
+            log_printf("[APP] NODE-B trial confirm err=%d\r\n", cret);
+          }
+          confirm_tick = now + 1000U;
+        }
+      }
+    } else {
+      app_node_proto_set_state(ota_state == (uint8_t)APP_UPDATE_IDLE
+                                   ? (uint8_t)CAN_PROTO_STATE_APP
+                                   : (uint8_t)CAN_PROTO_STATE_OTA);
+    }
+
     app_node_proto_poll(now);
+
+#if defined(BUSOTA_TEST_FAULT_NO_CONFIRM)
+    if ((int32_t)(now - boot_tick) >= 300) {
+      log_printf("[APP] NODE-B test fault: reset before confirm\r\n");
+      NVIC_SystemReset();
+    }
+#endif
 
     tx_now = app_node_proto_tx_count();
     if (tx_now != last_led_tx) {

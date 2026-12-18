@@ -66,21 +66,41 @@ void app_update_init(const app_update_port_t *new_port, uint8_t node_id, uint32_
   port_ready = 1U;
 }
 
+static uint8_t session_matches(const ota_proto_ctrl_t *ctrl)
+{
+  return ctrl->size == image_size &&
+         ctrl->crc16 == image_crc &&
+         ctrl->ver_major == image_ver_major &&
+         ctrl->ver_minor == image_ver_minor &&
+         ctrl->ver_patch == image_ver_patch;
+}
+
 static void handle_start(const ota_proto_ctrl_t *ctrl, uint32_t now_ms)
 {
   uint16_t frames;
 
-  if (state != APP_UPDATE_IDLE) {
-    send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BUSY, 0U);
+  if (state == APP_UPDATE_RECEIVING || state == APP_UPDATE_PAUSED) {
+    if (session_matches(ctrl) != 0U) {
+      /* 断链重连：同参数 START 幂等恢复，不擦除/不重置已写前缀；ACK.seq=next_seq */
+      state = APP_UPDATE_RECEIVING;
+      last_rx_ms = now_ms;
+      send_ack(OTA_PROTO_ACK_ACK, (uint8_t)OTA_PROTO_ERR_OK, expected_seq);
+    } else {
+      send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BUSY, 0U);
+    }
     return;
   }
-  if (port.flash_begin() != 0) {
-    send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_FLASH, 0U);
+  if (state != APP_UPDATE_IDLE) {
+    send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BUSY, 0U);
     return;
   }
   frames = ota_proto_frame_count(ctrl->size);
   if (frames == 0U) {
     send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BAD_PARAM, 0U);
+    return;
+  }
+  if (port.flash_begin() != 0) {
+    send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_FLASH, 0U);
     return;
   }
 
@@ -103,6 +123,10 @@ static void handle_data(const ota_proto_data_t *data, uint32_t now_ms)
   uint8_t frame_len;
   uint32_t offset;
 
+  if (state == APP_UPDATE_PAUSED) {
+    /* 挂起后旧窗口/残留 DATA 一律忽略，等待网关 START 探测后再恢复 */
+    return;
+  }
   if (state != APP_UPDATE_RECEIVING) {
     send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_IDLE, 0U);
     return;
@@ -212,6 +236,9 @@ void app_update_handle_frame(const can_frame_t *frame, uint32_t now_ms)
     ota_proto_data_t data;
 
     if (ota_proto_decode_data(frame->data, frame->dlc, &data) != 0) {
+      if (state == APP_UPDATE_PAUSED) {
+        return;
+      }
       send_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BAD_PARAM,
                state == APP_UPDATE_RECEIVING ? expected_seq : 0U);
       return;
@@ -228,7 +255,8 @@ void app_update_poll(uint32_t now_ms)
 
   if (state == APP_UPDATE_RECEIVING &&
       (int32_t)(now_ms - last_rx_ms) >= (int32_t)APP_UPDATE_RX_TIMEOUT_MS) {
-    state = APP_UPDATE_IDLE;
+    /* 链路中断不丢会话：进入 PAUSED，保留 expected_seq 与 Flash 页位图 */
+    state = APP_UPDATE_PAUSED;
     reset_pending = 0U;
     return;
   }

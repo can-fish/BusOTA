@@ -54,7 +54,9 @@ int boot_flash_writable(uint32_t addr, uint32_t len)
 {
   return region_contains(addr, len, FLASH_META_START, FLASH_META_SIZE) ||
          region_contains(addr, len, FLASH_APP_A_START, FLASH_APP_A_SIZE) ||
-         region_contains(addr, len, FLASH_APP_B_START, FLASH_APP_B_SIZE);
+         region_contains(addr, len, FLASH_APP_B_START, FLASH_APP_B_SIZE) ||
+         region_contains(addr, len, FLASH_SWAP_SCRATCH_ADDR,
+                         FLASH_SWAP_SCRATCH_SIZE);
 }
 
 int boot_flash_erase_page(uint32_t addr)

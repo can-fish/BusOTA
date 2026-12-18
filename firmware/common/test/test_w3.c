@@ -92,7 +92,10 @@ static void make_valid_meta(boot_meta_t *m)
     m->slot_a_ver_patch = 0U;
     m->slot_b_size = 0U;
     m->slot_b_crc16 = 0U;
-    m->copy_progress = 0x11223344U;
+    m->copy_progress = 7U;
+    m->trial_boots = 2U;
+    m->swap_stage = BOOT_SWAP_STAGE_B_TO_A;
+    m->swap_dir = BOOT_SWAP_DIR_INSTALL;
 }
 
 static uint16_t rd_u16(const uint8_t *buf, uint32_t off)
@@ -126,6 +129,12 @@ static void test_meta_codec(void)
     CHECK(rx.slot_a_crc16 == tx.slot_a_crc16);
     CHECK(rx.slot_a_ver_major == 0U && rx.slot_a_ver_minor == 2U && rx.slot_a_ver_patch == 0U);
     CHECK(rx.copy_progress == tx.copy_progress);
+    CHECK(rx.trial_boots == tx.trial_boots);
+    CHECK(rx.swap_stage == tx.swap_stage);
+    CHECK(rx.swap_dir == tx.swap_dir);
+    CHECK(buf[BOOT_META_OFF_TRIAL_BOOTS] == 2U);
+    CHECK(buf[BOOT_META_OFF_SWAP_STAGE] == BOOT_SWAP_STAGE_B_TO_A);
+    CHECK(buf[BOOT_META_OFF_SWAP_DIR] == BOOT_SWAP_DIR_INSTALL);
 
     /* target=none 允许 slot A 为空 */
     make_valid_meta(&tx);
@@ -148,6 +157,15 @@ static void test_meta_codec(void)
     make_valid_meta(&tx);
     tx.slot_a_size = FLASH_APP_A_SIZE + 1U;
     CHECK(boot_meta_encode(&tx, buf, sizeof(buf)) == BOOT_META_ERR_SIZE);
+    make_valid_meta(&tx);
+    tx.slot_a_state = 9U;
+    CHECK(boot_meta_encode(&tx, buf, sizeof(buf)) == BOOT_META_ERR_STATE);
+    make_valid_meta(&tx);
+    tx.swap_dir = 3U;
+    CHECK(boot_meta_encode(&tx, buf, sizeof(buf)) == BOOT_META_ERR_PARAM);
+    make_valid_meta(&tx);
+    tx.copy_progress = BOOT_SWAP_PAGES + 1U;
+    CHECK(boot_meta_encode(&tx, buf, sizeof(buf)) == BOOT_META_ERR_PARAM);
 
     /* 解码错误分类 */
     CHECK(boot_meta_decode(NULL, sizeof(buf), &rx) == BOOT_META_ERR_PARAM);
@@ -175,6 +193,23 @@ static void test_meta_codec(void)
         memcpy(bad, buf, sizeof(bad));
         bad[BOOT_META_OFF_CRC16] ^= 0x01U;
         CHECK(boot_meta_decode(bad, sizeof(bad), &rx) == BOOT_META_ERR_CRC);
+        /* 状态/交换字段非法：重新计算 CRC 后应返回状态/参数错误 */
+        memcpy(bad, buf, sizeof(bad));
+        bad[BOOT_META_OFF_A_STATE] = 9U;
+        {
+            uint16_t crc = crc16_ccitt(bad, BOOT_META_CRC_LEN);
+            bad[BOOT_META_OFF_CRC16] = (uint8_t)(crc & 0xFFU);
+            bad[BOOT_META_OFF_CRC16 + 1U] = (uint8_t)((crc >> 8) & 0xFFU);
+        }
+        CHECK(boot_meta_decode(bad, sizeof(bad), &rx) == BOOT_META_ERR_STATE);
+        memcpy(bad, buf, sizeof(bad));
+        bad[BOOT_META_OFF_SWAP_DIR] = 3U;
+        {
+            uint16_t crc = crc16_ccitt(bad, BOOT_META_CRC_LEN);
+            bad[BOOT_META_OFF_CRC16] = (uint8_t)(crc & 0xFFU);
+            bad[BOOT_META_OFF_CRC16 + 1U] = (uint8_t)((crc >> 8) & 0xFFU);
+        }
+        CHECK(boot_meta_decode(bad, sizeof(bad), &rx) == BOOT_META_ERR_PARAM);
     }
 }
 

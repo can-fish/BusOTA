@@ -149,6 +149,16 @@ int bsp_can_send(uint32_t id, const uint8_t *data, uint8_t dlc)
     return 0;
 }
 
+int bsp_can_abort_tx(void)
+{
+    rb_reset(&tx_queue);
+    if (HAL_CAN_GetState(&hcan1) != HAL_CAN_STATE_LISTENING) {
+        return -1;
+    }
+    return HAL_CAN_AbortTxRequest(&hcan1, CAN_TX_MAILBOX0 | CAN_TX_MAILBOX1 |
+                                           CAN_TX_MAILBOX2) == HAL_OK ? 0 : -1;
+}
+
 void bsp_can_poll(void)
 {
     can_frame_t frame;

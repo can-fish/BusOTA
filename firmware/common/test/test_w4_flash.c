@@ -227,13 +227,16 @@ static void test_app_flash_save_meta(void)
     CHECK(boot_meta_load(&loaded, NULL) == BOOT_META_OK);
     CHECK(loaded.seq == 2U);
     CHECK(loaded.boot_target == BOOT_TARGET_B);
-    CHECK(loaded.slot_b_state == BOOT_SLOT_STATE_VALID);
+    CHECK(loaded.slot_b_state == BOOT_SLOT_STATE_TRIAL);
     CHECK(loaded.slot_b_size == 103U);
     CHECK(loaded.slot_b_crc16 == 0x1234U);
     CHECK(loaded.slot_b_ver_major == 0U);
     CHECK(loaded.slot_b_ver_minor == 3U);
     CHECK(loaded.slot_b_ver_patch == 0U);
     CHECK(loaded.copy_progress == 0U);
+    CHECK(loaded.trial_boots == 0U);
+    CHECK(loaded.swap_stage == BOOT_SWAP_STAGE_IDLE);
+    CHECK(loaded.swap_dir == BOOT_SWAP_DIR_NONE);
     /* slot A 旧信息必须保留，供 Bootloader 失败时的状态判断与日志使用 */
     CHECK(loaded.slot_a_state == BOOT_SLOT_STATE_VALID);
     CHECK(loaded.slot_a_size == 15992U);

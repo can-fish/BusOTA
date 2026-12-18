@@ -23,6 +23,8 @@ static const char *state_name(uint8_t state)
         return "APP";
     case CAN_PROTO_STATE_OTA:
         return "OTA";
+    case CAN_PROTO_STATE_TRIAL:
+        return "TRIAL";
     default:
         return "UNKNOWN";
     }
