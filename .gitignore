@@ -11,6 +11,7 @@ Release/
 *.elf
 *.map
 *.hex
+*.bin
 *.axf
 *.srec
 *.o
@@ -18,8 +19,7 @@ Release/
 *.su
 *.lst
 
-# ---------- 本地项目规划 ----------
-/docs/
+# ---------- 本地文件 ----------
 /CLAUDE.md
 
 # ---------- CLion / IDEA ----------
@@ -51,6 +51,10 @@ desktop.ini
 *.swp
 *~
 *.log
+
+# ---------- Python ----------
+__pycache__/
+*.pyc
 
 # ---------- 例外：发布物要入库 ----------
 !releases/**/*.bin
