@@ -30,8 +30,11 @@ typedef struct {
     void *ctx;
 } app_ota_tx_io_t;
 
-/* 同步执行一次完整 OTA 下发（START -> 窗口数据帧 -> END），阻塞直到成功/失败/中止。
- * 返回 APP_OTA_TX_OK 或负错误码；进度与结果通过 io->log_line 输出。 */
-int app_ota_tx_run(const app_ota_job_t *job, const app_ota_tx_io_t *io);
+/* 同步向单个节点执行一次 OTA 下发（START -> 窗口数据帧 -> END），阻塞直到成功/失败/中止。
+ * node_id 由调度器按批次目标逐个传入（1=A，2=B）；进度与结果通过 io->log_line 输出，
+ * 结束行使用 [OTA] TX ok/err node=<A|B>，批次级 [OTA] DONE 由 app_ota_sched 统一输出。
+ * 返回 APP_OTA_TX_OK 或负错误码。 */
+int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
+                        const app_ota_tx_io_t *io);
 
 #endif /* GATEWAY_F407_APP_OTA_TX_H */

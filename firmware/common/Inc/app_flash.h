@@ -1,5 +1,5 @@
-#ifndef NODE_A_APP_F103_APP_FLASH_H
-#define NODE_A_APP_F103_APP_FLASH_H
+#ifndef BUSOTA_APP_FLASH_H
+#define BUSOTA_APP_FLASH_H
 
 #include <stdint.h>
 
@@ -21,4 +21,4 @@ int app_flash_read_b(uint32_t offset, uint8_t *out, uint32_t len);
 int app_flash_save_meta_b(uint32_t size, uint16_t crc16,
                           uint8_t ver_major, uint8_t ver_minor, uint8_t ver_patch);
 
-#endif /* NODE_A_APP_F103_APP_FLASH_H */
+#endif /* BUSOTA_APP_FLASH_H */

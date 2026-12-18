@@ -120,7 +120,7 @@ static int match_cmd(const char *line, const char *cmd, const char **rest)
 static void handle_begin(app_ota_rx_t *rx, const char *rest)
 {
     const char *p = rest;
-    uint8_t node_id = 0U;
+    uint8_t node_mask = 0U;
     uint32_t size = 0U;
     uint32_t crc = 0U;
     uint8_t ver[3] = {0U, 0U, 0U};
@@ -139,16 +139,21 @@ static void handle_begin(app_ota_rx_t *rx, const char *rest)
             break;
         }
         if (strncmp(p, "node=", 5) == 0 && *(p + 5) != '\0') {
-            char c = *(p + 5);
-            if (c == 'A' || c == 'a') {
-                node_id = APP_OTA_NODE_A_ID;
-            } else if (c == 'B' || c == 'b') {
-                node_id = 2U;
+            char c0 = *(p + 5);
+            char c1 = *(p + 6);
+            if ((c0 == 'A' || c0 == 'a') && (c1 == 'B' || c1 == 'b')) {
+                node_mask = OTA_PROTO_NODE_MASK_ALL;
+                p += 7;
+            } else if (c0 == 'A' || c0 == 'a') {
+                node_mask = OTA_PROTO_NODE_MASK_A;
+                p += 6;
+            } else if (c0 == 'B' || c0 == 'b') {
+                node_mask = OTA_PROTO_NODE_MASK_B;
+                p += 6;
             } else {
                 rx_emit(rx, "[OTA] BEGIN err=bad_param\r\n");
                 return;
             }
-            p += 6;
             seen |= 1U;
         } else if (strncmp(p, "size=", 5) == 0) {
             p += 5;
@@ -189,12 +194,13 @@ static void handle_begin(app_ota_rx_t *rx, const char *rest)
         rx_emit(rx, "[OTA] BEGIN err=bad_param\r\n");
         return;
     }
-    if (node_id != APP_OTA_NODE_A_ID) {
+    if (node_mask == 0U ||
+        (node_mask & (uint8_t)~OTA_PROTO_NODE_MASK_ALL) != 0U) {
         rx_emit(rx, "[OTA] BEGIN err=bad_node\r\n");
         return;
     }
 
-    rx->expected_node_id = node_id;
+    rx->expected_node_mask = node_mask;
     rx->expected_size = size;
     rx->expected_crc = (uint16_t)crc;
     rx->ver_major = ver[0];
@@ -203,7 +209,8 @@ static void handle_begin(app_ota_rx_t *rx, const char *rest)
     rx->next_seq = 0U;
     rx->received_bytes = 0U;
     rx->receiving = 1U;
-    rx_emit(rx, "[OTA] BEGIN ok node=A size=%lu crc=0x%04X ver=%u.%u.%u\r\n",
+    rx_emit(rx, "[OTA] BEGIN ok node=%s size=%lu crc=0x%04X ver=%u.%u.%u\r\n",
+            ota_proto_node_mask_name(node_mask),
             (unsigned long)size, (unsigned int)rx->expected_crc,
             (unsigned int)ver[0], (unsigned int)ver[1], (unsigned int)ver[2]);
 }
@@ -309,7 +316,7 @@ static void handle_end(app_ota_rx_t *rx)
         return;
     }
 
-    job.node_id = rx->expected_node_id;
+    job.node_mask = rx->expected_node_mask;
     job.size = rx->expected_size;
     job.crc16 = rx->expected_crc;
     job.ver_major = rx->ver_major;
@@ -353,8 +360,9 @@ int app_ota_rx_process_line(app_ota_rx_t *rx, const char *line, uint32_t now_ms)
         }
         rx_emit(rx, "[OTA] ABORT ok\r\n");
     } else if (match_cmd(line, "OTA_STATUS", &rest)) {
-        rx_emit(rx, "[OTA] STATUS rx=%u tx_busy=%u\r\n",
-                (unsigned int)rx->receiving, (unsigned int)rx->tx_busy);
+        rx_emit(rx, "[OTA] STATUS rx=%u tx_busy=%u nodes=%s\r\n",
+                (unsigned int)rx->receiving, (unsigned int)rx->tx_busy,
+                ota_proto_node_mask_name(rx->expected_node_mask));
     } else {
         rx_emit(rx, "[OTA] ERR unknown_cmd\r\n");
     }

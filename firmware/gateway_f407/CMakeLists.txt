@@ -55,6 +55,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/app_uart.c
     App/Src/app_ota_rx.c
     App/Src/app_ota_tx.c
+    App/Src/app_ota_sched.c
 )
 
 # Add include paths

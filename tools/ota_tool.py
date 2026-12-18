@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""BusOTA W4 OTA 上位机（初版）。
+"""BusOTA W5 OTA 上位机（支持单节点与双节点批次）。
 
-职责（阶段1，冻结协议见 docs/04-W4-OTA调试记录.md 第三节）：
+职责：
   - 读取节点应用 .bin，校验长度（1..24KB），计算 CRC-16/CCITT-FALSE
-  - 按串口行协议向网关发送：
-      OTA_BEGIN node=A size=<n> crc=0x<XXXX> ver=<major>.<minor>.<patch>
+  - 按串口行协议向网关发送（node=A / B / AB，AB 为一次上传依次升级 A、B）：
+      OTA_BEGIN node=<A|B|AB> size=<n> crc=0x<XXXX> ver=<major>.<minor>.<patch>
       OTA_DATA seq=<n> hex=<最多128字节十六进制>
       OTA_END
       OTA_ABORT（失败时）
   - 读取网关日志中的 [OTA] 行显示进度/错误，DATA 行按 1s 超时重发最多 3 次
+  - 最终以网关批次级 [OTA] DONE ok 为准（此前已逐节点完成重启版本校验）
   - --dry-run 只校验镜像并打印 size/CRC16/分块数，不打开串口
 """
 
@@ -28,7 +29,13 @@ RE_BEGIN_OK = re.compile(r"\[OTA\] BEGIN ok\b")
 RE_DATA_OK = re.compile(r"\[OTA\] DATA seq=(\d+) ok\b")
 RE_END_OK = re.compile(r"\[OTA\] END ok\b")
 RE_DONE_OK = re.compile(r"\[OTA\] DONE ok\b")
-RE_OTA_ERROR = re.compile(r"\[OTA\] (ERR\b|(BEGIN|DATA|END|DONE)\b.*\berr\b)")
+RE_NODE_PROGRESS = re.compile(r"\[OTA\] progress node=([AB]) (\d+)/(\d+)\b")
+RE_NODE_DONE = re.compile(
+    r"\[OTA\] NODE ([AB]) DONE ok ver=v(\d+\.\d+\.\d+)\b"
+)
+RE_OTA_ERROR = re.compile(
+    r"\[OTA\] (ERR\b|TX err\b|(BEGIN|DATA|END|DONE)\b.*\berr\b)"
+)
 
 
 class OtaError(Exception):
@@ -63,8 +70,8 @@ def parse_version(text: str):
 
 def parse_node(text: str) -> str:
     node = text.strip().upper()
-    if node not in ("A", "B"):
-        raise argparse.ArgumentTypeError("节点只能是 A 或 B")
+    if node not in ("A", "B", "AB"):
+        raise argparse.ArgumentTypeError("节点只能是 A、B 或 AB")
     return node
 
 
@@ -147,7 +154,24 @@ class GatewayLink:
                 if not line:
                     continue
                 if self.echo:
-                    print(f"[GW] {line}", flush=True)
+                    progress = RE_NODE_PROGRESS.search(line)
+                    node_done = RE_NODE_DONE.search(line)
+                    if progress is not None:
+                        base = int(progress.group(2))
+                        total = max(1, int(progress.group(3)))
+                        print(
+                            f"OTA: CAN node={progress.group(1)} "
+                            f"{base}/{total} ({base * 100 // total}%)",
+                            flush=True,
+                        )
+                    elif node_done is not None:
+                        print(
+                            f"OTA: 节点 {node_done.group(1)} 已校验 "
+                            f"ver=v{node_done.group(2)}",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[GW] {line}", flush=True)
                 if RE_OTA_ERROR.search(line):
                     raise OtaError(f"网关错误: {line}")
                 result = matcher(line)
@@ -253,11 +277,12 @@ def upload(link: GatewayLink, node: str, image: bytes, version,
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="BusOTA W4 OTA 上位机（串口行协议，初版）"
+        description="BusOTA W5 OTA 上位机（串口行协议，支持单/双节点）"
     )
     parser.add_argument("image", type=Path, help="节点应用固件 .bin 路径")
     parser.add_argument(
-        "--node", type=parse_node, default="A", help="目标节点 A/B（默认 A）"
+        "--node", type=parse_node, default="A",
+        help="目标节点 A/B/AB（默认 A）",
     )
     parser.add_argument(
         "--version", type=parse_version, default=(0, 2, 0),

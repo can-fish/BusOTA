@@ -204,7 +204,7 @@ static void test_rx_protocol(void)
     CHECK(log_has("[OTA] END ok size=103 crc=0x"));
     CHECK(rx_job_count == 1);
     CHECK(rx.tx_busy == 1U && rx.receiving == 0U);
-    CHECK(rx_last_job.node_id == 1U);
+    CHECK(rx_last_job.node_mask == APP_OTA_NODE_MASK_A);
     CHECK(rx_last_job.size == 103U);
     CHECK(rx_last_job.crc16 == crc);
     CHECK(rx_last_job.ver_major == 0U && rx_last_job.ver_minor == 3U &&
@@ -227,10 +227,10 @@ static void test_rx_protocol(void)
     app_ota_rx_tx_finished(&rx);
     CHECK(rx.tx_busy == 0U && app_ota_rx_abort_requested(&rx) == 0);
 
-    /* 空闲拒绝节点 B */
+    /* 空闲拒绝非法节点名 */
     log_reset();
-    rx_feed_line(&rx, "OTA_BEGIN node=B size=103 crc=0x1234 ver=0.3.0", 1012U);
-    CHECK(log_has("[OTA] BEGIN err=bad_node"));
+    rx_feed_line(&rx, "OTA_BEGIN node=C size=103 crc=0x1234 ver=0.3.0", 1012U);
+    CHECK(log_has("[OTA] BEGIN err=bad_param"));
     CHECK(rx.receiving == 0U);
 
     /* END 长度不足 -> END err=size，不提交 job */
@@ -338,6 +338,7 @@ static int mock_start_silent;            /* 1：START 不回任何 ACK */
 static int mock_abort_after_seq;         /* >=0：收到该 seq 后置 abort 请求 */
 static int mock_abort_flag;
 static int mock_abort_ctrl_count;
+static uint8_t mock_node_id;
 static uint32_t mock_now;
 static can_frame_t ack_queue[MOCK_ACK_CAP];
 static int ack_head;
@@ -347,12 +348,16 @@ static void push_ack(uint8_t type, uint8_t err, uint16_t seq)
 {
     ota_proto_ack_t ack;
     can_frame_t frame;
+    uint32_t ack_id;
 
     ack.type = type;
     ack.err = err;
     ack.seq = seq;
     memset(&frame, 0, sizeof(frame));
-    frame.id = 0x712U;
+    if (ota_proto_can_id(mock_node_id, OTA_PROTO_CAN_TYPE_ACK, &ack_id) != 0) {
+        return;
+    }
+    frame.id = ack_id;
     frame.dlc = OTA_PROTO_FRAME_DLC;
     if (ota_proto_encode_ack(&ack, frame.data) != 0) {
         return;
@@ -364,6 +369,7 @@ static void push_ack(uint8_t type, uint8_t err, uint16_t seq)
 
 static void mock_node_reset(void)
 {
+    mock_node_id = APP_OTA_NODE_A_ID;
     memset(node_image, 0xFF, sizeof(node_image));
     node_size = 0U;
     node_crc = 0U;
@@ -386,11 +392,18 @@ static void mock_node_reset(void)
 
 static int mock_send_frame(void *ctx, const can_frame_t *frame)
 {
+    uint32_t ctrl_id;
+    uint32_t data_id;
     (void)ctx;
+
     if (frame == NULL) {
         return -1;
     }
-    if (frame->id == 0x710U) {
+    if (ota_proto_can_id(mock_node_id, OTA_PROTO_CAN_TYPE_CTRL, &ctrl_id) != 0 ||
+        ota_proto_can_id(mock_node_id, OTA_PROTO_CAN_TYPE_DATA, &data_id) != 0) {
+        return -1;
+    }
+    if (frame->id == ctrl_id) {
         ota_proto_ctrl_t ctrl;
         if (ota_proto_decode_ctrl(frame->data, frame->dlc, &ctrl) != 0) {
             return -1;
@@ -428,7 +441,7 @@ static int mock_send_frame(void *ctx, const can_frame_t *frame)
         }
         return 0;
     }
-    if (frame->id == 0x711U) {
+    if (frame->id == data_id) {
         ota_proto_data_t data;
         uint8_t frame_len;
         if (ota_proto_decode_data(frame->data, frame->dlc, &data) != 0) {
@@ -507,7 +520,7 @@ static uint32_t mock_now_ms(void *ctx)
     return mock_now;
 }
 
-static int run_tx_job(const app_ota_job_t *job)
+static int run_tx_job_node(const app_ota_job_t *job, uint8_t node_id)
 {
     const app_ota_tx_io_t io = {
         mock_send_frame,
@@ -518,14 +531,20 @@ static int run_tx_job(const app_ota_job_t *job)
         mock_now_ms,
         NULL
     };
-    return app_ota_tx_run(job, &io);
+    mock_node_id = node_id;
+    return app_ota_tx_run_node(job, node_id, &io);
+}
+
+static int run_tx_job(const app_ota_job_t *job)
+{
+    return run_tx_job_node(job, APP_OTA_NODE_A_ID);
 }
 
 static app_ota_job_t make_job(uint16_t crc)
 {
     app_ota_job_t job;
 
-    job.node_id = APP_OTA_NODE_A_ID;
+    job.node_mask = APP_OTA_NODE_MASK_A;
     job.size = sizeof(tx_image);
     job.crc16 = crc;
     job.ver_major = 0U;
@@ -552,9 +571,23 @@ static void test_tx_protocol(void)
     CHECK(node_expected_seq == ota_proto_frame_count(sizeof(tx_image)));
     CHECK(memcmp(node_image, tx_image, sizeof(tx_image)) == 0);
     CHECK(log_has("[OTA] TX begin node=A size=103"));
-    CHECK(log_has("[OTA] progress"));
-    CHECK(log_has("[OTA] DONE ok"));
+    CHECK(log_has("[OTA] progress node=A"));
+    CHECK(log_has("[OTA] TX ok node=A"));
     CHECK(mock_abort_ctrl_count == 0);
+
+    /* 节点 B 使用 0x720/0x721/0x722 同一套下发流程 */
+    mock_node_reset();
+    {
+        app_ota_job_t job_b = job;
+        job_b.node_mask = APP_OTA_NODE_MASK_B;
+        ret = run_tx_job_node(&job_b, APP_OTA_NODE_B_ID);
+        CHECK(ret == APP_OTA_TX_OK);
+        CHECK(node_expected_seq == ota_proto_frame_count(sizeof(tx_image)));
+        CHECK(memcmp(node_image, tx_image, sizeof(tx_image)) == 0);
+        CHECK(log_has("[OTA] TX begin node=B size=103"));
+        CHECK(log_has("[OTA] progress node=B"));
+        CHECK(log_has("[OTA] TX ok node=B"));
+    }
 
     /* 数据帧丢失（seq=4 首次丢失）-> 节点 NACK(expected=4)，网关重传成功 */
     mock_node_reset();
@@ -563,15 +596,15 @@ static void test_tx_protocol(void)
     CHECK(ret == APP_OTA_TX_OK);
     CHECK(node_attempts[4] >= 2);
     CHECK(memcmp(node_image, tx_image, sizeof(tx_image)) == 0);
-    CHECK(log_has("[OTA] NACK err=seq expected=4"));
-    CHECK(log_has("[OTA] DONE ok"));
+    CHECK(log_has("[OTA] NACK node=A err=seq expected=4"));
+    CHECK(log_has("[OTA] TX ok node=A"));
 
     /* 首窗 ACK 全部丢失 -> 50ms 超时后从 base 重发，节点对重复帧幂等 ACK */
     mock_node_reset();
     mock_drop_first_window_acks = 1;
     ret = run_tx_job(&job);
     CHECK(ret == APP_OTA_TX_OK);
-    CHECK(log_has("[OTA] ACK timeout retry=1"));
+    CHECK(log_has("[OTA] ACK timeout node=A retry=1"));
     CHECK(memcmp(node_image, tx_image, sizeof(tx_image)) == 0);
     CHECK(mock_now >= 1050U);
 
@@ -580,7 +613,7 @@ static void test_tx_protocol(void)
     mock_start_nack_err = OTA_PROTO_ERR_BUSY;
     ret = run_tx_job(&job);
     CHECK(ret == APP_OTA_TX_ERR_START);
-    CHECK(log_has("[OTA] DONE err=busy"));
+    CHECK(log_has("[OTA] TX err node=A err=busy"));
     CHECK(node_attempts[0] == 0);
 
     /* START 无响应重试耗尽 -> start_timeout */
@@ -588,7 +621,7 @@ static void test_tx_protocol(void)
     mock_start_silent = 1;
     ret = run_tx_job(&job);
     CHECK(ret == APP_OTA_TX_ERR_START);
-    CHECK(log_has("[OTA] DONE err=start_timeout"));
+    CHECK(log_has("[OTA] TX err node=A err=start_timeout"));
     CHECK(mock_now >= 1000U + 200U);
 
     /* END 校验 CRC 失败（job CRC 与镜像不符） */
@@ -597,7 +630,7 @@ static void test_tx_protocol(void)
         app_ota_job_t bad_job = make_job((uint16_t)(crc ^ 0xFFFFU));
         ret = run_tx_job(&bad_job);
         CHECK(ret == APP_OTA_TX_ERR_END);
-        CHECK(log_has("[OTA] DONE err=crc"));
+        CHECK(log_has("[OTA] TX err node=A err=crc"));
     }
 
     /* 上位机 OTA_ABORT -> 网关发控制 ABORT，日志 DONE err=aborted */
@@ -605,7 +638,7 @@ static void test_tx_protocol(void)
     mock_abort_after_seq = 3;
     ret = run_tx_job(&job);
     CHECK(ret == APP_OTA_TX_ERR_ABORTED);
-    CHECK(log_has("[OTA] DONE err=aborted"));
+    CHECK(log_has("[OTA] TX err node=A err=aborted"));
     CHECK(mock_abort_ctrl_count >= 1);
     CHECK(node_receiving == 0U);
 }

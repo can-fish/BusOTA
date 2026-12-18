@@ -5,9 +5,10 @@
 
 #include "ota_proto.h"
 
-/* W4 网关 OTA 任务间传递的完整镜像任务描述 */
+/* W5 网关 OTA 任务间传递的完整镜像批次描述：
+ * 一次串口上传得到一份镜像，node_mask 指定依次下发的目标节点（A=bit0，B=bit1）。 */
 typedef struct {
-    uint8_t node_id;      /* 目标节点 CAN node_id（W4 仅节点 A = 1） */
+    uint8_t node_mask;    /* OTA_PROTO_NODE_MASK_A / _B / _ALL */
     uint32_t size;
     uint16_t crc16;
     uint8_t ver_major;
@@ -17,9 +18,17 @@ typedef struct {
 } app_ota_job_t;
 
 #define APP_OTA_NODE_A_ID 1U
+#define APP_OTA_NODE_B_ID 2U
+#define APP_OTA_NODE_MASK_A OTA_PROTO_NODE_MASK_A
+#define APP_OTA_NODE_MASK_B OTA_PROTO_NODE_MASK_B
+#define APP_OTA_NODE_MASK_ALL OTA_PROTO_NODE_MASK_ALL
 
 /* 控制帧超时：START 等待节点 ACK；END 节点需校验 Flash/写元数据，超时放宽到 1s */
 #define APP_OTA_START_TIMEOUT_MS 200U
 #define APP_OTA_END_TIMEOUT_MS 1000U
+
+/* 双节点调度：开始下发前等待目标节点心跳上线；下发完成后等待节点重启并上报目标版本 */
+#define APP_OTA_PREFLIGHT_TIMEOUT_MS 3000U
+#define APP_OTA_VERIFY_TIMEOUT_MS 10000U
 
 #endif /* GATEWAY_F407_APP_OTA_H */

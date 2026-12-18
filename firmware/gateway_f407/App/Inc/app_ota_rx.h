@@ -29,7 +29,7 @@ typedef struct {
     volatile uint8_t tx_busy;
     volatile uint8_t abort_request;
 
-    uint8_t expected_node_id;
+    uint8_t expected_node_mask; /* OTA_PROTO_NODE_MASK_A / _B / _ALL */
     uint32_t expected_size;
     uint16_t expected_crc;
     uint8_t ver_major;

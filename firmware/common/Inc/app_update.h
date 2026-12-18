@@ -1,5 +1,5 @@
-#ifndef NODE_A_APP_F103_APP_UPDATE_H
-#define NODE_A_APP_F103_APP_UPDATE_H
+#ifndef BUSOTA_APP_UPDATE_H
+#define BUSOTA_APP_UPDATE_H
 
 #include <stdint.h>
 
@@ -32,4 +32,4 @@ void app_update_poll(uint32_t now_ms);
 app_update_state_t app_update_state(void);
 int app_update_is_busy(void);
 
-#endif /* NODE_A_APP_F103_APP_UPDATE_H */
+#endif /* BUSOTA_APP_UPDATE_H */

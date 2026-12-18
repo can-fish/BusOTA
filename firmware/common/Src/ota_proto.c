@@ -68,6 +68,49 @@ int ota_proto_can_id(uint8_t node_id, ota_proto_can_type_t type, uint32_t *out_i
     return 0;
 }
 
+int ota_proto_is_ack_id(uint32_t id, uint8_t *node_id)
+{
+    uint8_t node;
+
+    for (node = OTA_PROTO_NODE_ID_MIN; node <= OTA_PROTO_NODE_ID_MAX; node++) {
+        uint32_t ack_id;
+
+        if (ota_proto_can_id(node, OTA_PROTO_CAN_TYPE_ACK, &ack_id) == 0 &&
+            id == ack_id) {
+            if (node_id != NULL) {
+                *node_id = node;
+            }
+            return 0;
+        }
+    }
+    return -1;
+}
+
+uint8_t ota_proto_node_mask(uint8_t node_id)
+{
+    if (node_id == 1U) {
+        return OTA_PROTO_NODE_MASK_A;
+    }
+    if (node_id == 2U) {
+        return OTA_PROTO_NODE_MASK_B;
+    }
+    return 0U;
+}
+
+const char *ota_proto_node_mask_name(uint8_t node_mask)
+{
+    if (node_mask == OTA_PROTO_NODE_MASK_A) {
+        return "A";
+    }
+    if (node_mask == OTA_PROTO_NODE_MASK_B) {
+        return "B";
+    }
+    if (node_mask == OTA_PROTO_NODE_MASK_ALL) {
+        return "AB";
+    }
+    return "?";
+}
+
 int ota_proto_encode_ctrl(const ota_proto_ctrl_t *ctrl,
                           uint8_t data[OTA_PROTO_FRAME_DLC])
 {

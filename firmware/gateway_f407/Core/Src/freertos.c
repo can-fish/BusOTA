@@ -33,6 +33,8 @@
 #include "app_uart.h"
 #include "app_ota_rx.h"
 #include "app_ota_tx.h"
+#include "app_ota_sched.h"
+#include "can_proto.h"
 #include "ota_proto.h"
 /* USER CODE END Includes */
 
@@ -105,6 +107,20 @@ static void ota_tx_flush_acks(void *ctx);
 static int ota_tx_abort_requested(void *ctx);
 static void ota_tx_log(void *ctx, const char *line);
 static uint32_t ota_now_ms(void *ctx);
+static int ota_sched_preflight(void *ctx, uint8_t node_mask, uint32_t timeout_ms);
+static int ota_sched_verify_node(void *ctx, uint8_t node_id,
+                                 uint8_t ver_major, uint8_t ver_minor,
+                                 uint8_t ver_patch, uint32_t timeout_ms);
+static int ota_sched_tx_node(void *ctx, const app_ota_job_t *job, uint8_t node_id);
+static const app_ota_tx_io_t ota_tx_io = {
+  ota_tx_send,
+  ota_tx_recv,
+  ota_tx_flush_acks,
+  ota_tx_abort_requested,
+  ota_tx_log,
+  ota_now_ms,
+  NULL
+};
 /* USER CODE END FunctionPrototypes */
 
 void StartTask01(void *argument);
@@ -240,6 +256,7 @@ void StartTask03(void *argument)
     can_frame_t rx_frame;
     const bsp_can_stat_t *stat;
     app_gateway_bus_stat_t bus_stat;
+    uint8_t ack_node;
 
     /* ota_sched 提交的帧先入 bsp_can 队列，保持 bsp_can 只由本任务访问 */
     while (osMessageQueueGet(ota_tx_queue, &rx_frame, NULL, 0U) == osOK) {
@@ -249,8 +266,8 @@ void StartTask03(void *argument)
     bsp_can_poll();
 
     while (bsp_can_recv(&rx_frame)) {
-      if (rx_frame.id == 0x712U) {
-        /* 节点 A OTA ACK/状态帧（0x700+1*0x10+2）交给 ota_sched */
+      if (ota_proto_is_ack_id(rx_frame.id, &ack_node) == 0) {
+        /* 节点 A(0x712)/B(0x722) OTA ACK/状态帧交给 ota_sched，由发送端按活动节点过滤 */
         (void)osMessageQueuePut(ota_ack_queue, &rx_frame, 0U, 0U);
       } else {
         app_gateway_handle_frame(&rx_frame, now);
@@ -282,20 +299,18 @@ void StartTask03(void *argument)
 void StartTask04(void *argument)
 {
   /* USER CODE BEGIN StartTask04 */
-  static const app_ota_tx_io_t tx_io = {
-    ota_tx_send,
-    ota_tx_recv,
-    ota_tx_flush_acks,
-    ota_tx_abort_requested,
+  static const app_ota_sched_io_t sched_io = {
+    ota_sched_preflight,
+    ota_sched_tx_node,
+    ota_sched_verify_node,
     ota_tx_log,
-    ota_now_ms,
     NULL
   };
   (void)argument;
   for (;;) {
     app_ota_job_t job;
     if (osMessageQueueGet(ota_job_queue, &job, NULL, osWaitForever) == osOK) {
-      (void)app_ota_tx_run(&job, &tx_io);
+      (void)app_ota_sched_run(&job, &sched_io);
       app_ota_rx_tx_finished(&ota_rx_state);
     }
   }
@@ -394,6 +409,77 @@ static uint32_t ota_now_ms(void *ctx)
 {
   (void)ctx;
   return HAL_GetTick();
+}
+
+static int ota_sched_node_online(uint8_t node_id, uint32_t now)
+{
+  const app_gateway_node_t *node = app_gateway_node(node_id);
+
+  if (node == NULL || node->online == 0U) {
+    return 0;
+  }
+  return (now - node->last_rx_ms) <= APP_GATEWAY_HEARTBEAT_TIMEOUT_MS;
+}
+
+static int ota_sched_tx_node(void *ctx, const app_ota_job_t *job, uint8_t node_id)
+{
+  (void)ctx;
+  return app_ota_tx_run_node(job, node_id, &ota_tx_io);
+}
+
+static int ota_sched_preflight(void *ctx, uint8_t node_mask, uint32_t timeout_ms)
+{
+  uint32_t start = HAL_GetTick();
+  (void)ctx;
+
+  for (;;) {
+    uint32_t now = HAL_GetTick();
+    int ok = 1;
+
+    if ((node_mask & APP_OTA_NODE_MASK_A) != 0U &&
+        ota_sched_node_online(APP_OTA_NODE_A_ID, now) == 0) {
+      ok = 0;
+    }
+    if ((node_mask & APP_OTA_NODE_MASK_B) != 0U &&
+        ota_sched_node_online(APP_OTA_NODE_B_ID, now) == 0) {
+      ok = 0;
+    }
+    if (ok != 0) {
+      return 0;
+    }
+    if ((now - start) >= timeout_ms) {
+      return -1;
+    }
+    osDelay(50U);
+  }
+}
+
+static int ota_sched_verify_node(void *ctx, uint8_t node_id,
+                                 uint8_t ver_major, uint8_t ver_minor,
+                                 uint8_t ver_patch, uint32_t timeout_ms)
+{
+  uint32_t start = HAL_GetTick();
+  const app_gateway_node_t *node = app_gateway_node(node_id);
+  uint32_t hb_before = (node != NULL) ? node->rx_count : 0U;
+  (void)ctx;
+
+  for (;;) {
+    uint32_t now = HAL_GetTick();
+
+    node = app_gateway_node(node_id);
+    if (node != NULL && node->online != 0U &&
+        node->state == (uint8_t)CAN_PROTO_STATE_APP &&
+        node->fw_major == ver_major &&
+        node->fw_minor == ver_minor &&
+        node->fw_patch == ver_patch &&
+        node->rx_count != hb_before) {
+      return 0;
+    }
+    if ((now - start) >= timeout_ms) {
+      return -1;
+    }
+    osDelay(50U);
+  }
 }
 /* USER CODE END Application */
 

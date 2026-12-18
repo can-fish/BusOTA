@@ -5,8 +5,8 @@
 
 #include "flash_layout.h"
 
-/* W4 单节点 OTA 公共协议：串口行协议（上位机↔网关）的 CAN 侧帧编解码与镜像校验。
- * 帧格式与字段语义见 docs/04-W4-OTA调试记录.md 第四/五节。
+/* W4/W5 OTA 公共协议：串口行协议（上位机↔网关）的 CAN 侧帧编解码、节点掩码与镜像校验。
+ * 帧格式与字段语义见 docs/04-W4-OTA调试记录.md 与 W5 双节点记录。
  * 本模块不依赖 HAL，可主机单测。 */
 
 #define OTA_PROTO_CAN_ID_BASE 0x700U
@@ -80,9 +80,23 @@ typedef struct {
     uint16_t seq;
 } ota_proto_ack_t;
 
-/* 计算节点 OTA 三类 CAN ID：0x700 + node_id*0x10 + type
+/* 节点掩码：bit0=A，bit1=B（W5 双节点串口协议/调度使用） */
+#define OTA_PROTO_NODE_MASK_A 0x01U
+#define OTA_PROTO_NODE_MASK_B 0x02U
+#define OTA_PROTO_NODE_MASK_ALL (OTA_PROTO_NODE_MASK_A | OTA_PROTO_NODE_MASK_B)
+
+/* 节点 OTA 三类 CAN ID：0x700 + node_id*0x10 + type
  * node_id 1..15，type 0/1/2；成功返回 0，参数非法返回 -1 */
 int ota_proto_can_id(uint8_t node_id, ota_proto_can_type_t type, uint32_t *out_id);
+
+/* 判断 CAN ID 是否为节点 OTA ACK/状态帧；是则返回 0 并输出 node_id，否则返回 -1 */
+int ota_proto_is_ack_id(uint32_t id, uint8_t *node_id);
+
+/* node_id -> 节点掩码（A=1 -> 0x01，B=2 -> 0x02，其它 -> 0） */
+uint8_t ota_proto_node_mask(uint8_t node_id);
+
+/* 节点掩码 -> 名称："A"/"B"/"AB"，其余返回 "?" */
+const char *ota_proto_node_mask_name(uint8_t node_mask);
 
 /* 控制帧编解码：成功返回 0，失败返回 -1。
  * 编码 END/ABORT 时忽略 size/crc/ver 字段并写 0；
