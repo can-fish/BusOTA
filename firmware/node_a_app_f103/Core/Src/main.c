@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -26,6 +27,8 @@
 #include "can.h"
 #include "log.h"
 #include "bsp_can.h"
+#include "bsp_encoder.h"
+#include "app_motor.h"
 #include "can_proto.h"
 #include "app_node_proto.h"
 #include "app_update.h"
@@ -128,10 +131,14 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART1_UART_Init();
+  MX_TIM2_Init();
+  MX_TIM3_Init();
+  MX_CAN_Init();
   /* USER CODE BEGIN 2 */
   uint32_t next_status_tick;
   uint32_t last_led_tx;
   uint8_t last_ota_state;
+  uint32_t ota_ctrl_id = 0U;
   uint8_t trial_pending = 0U;
   uint8_t confirm_failed_logged = 0U;
   uint32_t confirm_tick;
@@ -142,7 +149,6 @@ int main(void)
 
   log_init(uart_log_sink);
 
-  MX_CAN_Init();
   if (bsp_can_init(BSP_CAN_NORMAL) != 0) {
     log_printf("[BOOT] NODE-A v%u.%u.%u PCLK1=%lu CAN=init failed mode=normal\r\n",
                BUSOTA_FW_VERSION_MAJOR, BUSOTA_FW_VERSION_MINOR,
@@ -157,6 +163,9 @@ int main(void)
                       bsp_can_send,
                       HAL_GetTick());
   app_update_init(&ota_update_port, BUSOTA_NODE_ID_NODE_A, HAL_GetTick());
+  (void)ota_proto_can_id(BUSOTA_NODE_ID_NODE_A,
+                         OTA_PROTO_CAN_TYPE_CTRL, &ota_ctrl_id);
+  app_motor_init();
   last_ota_state = (uint8_t)app_update_state();
   confirm_tick = HAL_GetTick() + APP_FLASH_CONFIRM_DELAY_MS;
   if (boot_meta_load(&boot_meta, NULL) == BOOT_META_OK &&
@@ -194,6 +203,10 @@ int main(void)
 
     /* 排空接收队列：OTA 帧交给 app_update，其余（如 0x100 心跳）直接丢弃 */
     while (bsp_can_recv(&rx_frame)) {
+      /* START 处理会擦除 B 区 Flash 并阻塞 CPU，先把电机停掉 */
+      if (rx_frame.id == ota_ctrl_id) {
+        app_motor_disable();
+      }
       app_update_handle_frame(&rx_frame, now);
     }
     app_update_poll(now);
@@ -231,6 +244,13 @@ int main(void)
                                    : (uint8_t)CAN_PROTO_STATE_OTA);
     }
 
+    if (app_update_state() != APP_UPDATE_IDLE) {
+      app_motor_disable();
+    } else {
+      app_motor_enable();
+    }
+    app_motor_poll(now);
+
     app_node_proto_poll(now);
 
 #if defined(BUSOTA_TEST_FAULT_NO_CONFIRM)
@@ -249,7 +269,7 @@ int main(void)
     if ((int32_t)(now - next_status_tick) >= 0) {
       next_status_tick = now + 1000U;
       stat = bsp_can_stat();
-      log_printf("[NODE-A] hb tx=%lu fail=%lu seq=%u rx=%lu err=%lu lec=%u tec=%u rec=%u\r\n",
+      log_printf("[NODE-A] hb tx=%lu fail=%lu seq=%u rx=%lu err=%lu lec=%u tec=%u rec=%u rpm=%ld duty=%u\r\n",
                  (unsigned long)app_node_proto_tx_count(),
                  (unsigned long)app_node_proto_fail_count(),
                  (unsigned int)app_node_proto_last_seq(),
@@ -257,7 +277,9 @@ int main(void)
                  (unsigned long)stat->err_count,
                  (unsigned int)stat->lec,
                  (unsigned int)stat->tec,
-                 (unsigned int)stat->rec);
+                 (unsigned int)stat->rec,
+                 (long)app_motor_rpm(),
+                 (unsigned int)app_motor_duty());
     }
     /* USER CODE END WHILE */
 
