@@ -89,6 +89,41 @@ typedef struct {
 #define OTA_PROTO_NODE_MASK_B 0x02U
 #define OTA_PROTO_NODE_MASK_ALL (OTA_PROTO_NODE_MASK_A | OTA_PROTO_NODE_MASK_B)
 
+/* W7 网关 -> 广播 OTA 进度帧（供节点 B OLED 显示）：
+ * [0] state（ota_proto_progress_state_t）
+ * [1] active_node：0=无，1=A，2=B
+ * [2] percent：0..100
+ * [3] err：错误码（ERROR 时有效）
+ * [4] ver_major [5] ver_minor [6] ver_patch
+ * [7] node_mask：本次批次目标节点掩码 */
+#define OTA_PROTO_CAN_ID_PROGRESS 0x7F0U
+#define OTA_PROTO_PROGRESS_DLC OTA_PROTO_FRAME_DLC
+
+typedef enum {
+    OTA_PROTO_PROGRESS_IDLE = 0U,
+    OTA_PROTO_PROGRESS_SENDING = 1U,
+    OTA_PROTO_PROGRESS_VERIFYING = 2U,
+    OTA_PROTO_PROGRESS_DONE = 3U,
+    OTA_PROTO_PROGRESS_ERROR = 4U
+} ota_proto_progress_state_t;
+
+typedef struct {
+    uint8_t state;
+    uint8_t active_node;
+    uint8_t percent;
+    uint8_t err;
+    uint8_t ver_major;
+    uint8_t ver_minor;
+    uint8_t ver_patch;
+    uint8_t node_mask;
+} ota_proto_progress_t;
+
+/* 进度帧编解码：成功返回 0，参数非法返回 -1 */
+int ota_proto_encode_progress(const ota_proto_progress_t *progress,
+                              uint8_t data[OTA_PROTO_PROGRESS_DLC]);
+int ota_proto_decode_progress(const uint8_t *data, uint8_t dlc,
+                              ota_proto_progress_t *out);
+
 /* 节点 OTA 三类 CAN ID：0x700 + node_id*0x10 + type
  * node_id 1..15，type 0/1/2；成功返回 0，参数非法返回 -1 */
 int ota_proto_can_id(uint8_t node_id, ota_proto_can_type_t type, uint32_t *out_id);

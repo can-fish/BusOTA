@@ -249,6 +249,62 @@ int ota_proto_decode_ack(const uint8_t *data, uint8_t dlc,
     return 0;
 }
 
+static int progress_fields_valid(uint8_t state, uint8_t active_node,
+                                 uint8_t percent, uint8_t node_mask)
+{
+    if (state > (uint8_t)OTA_PROTO_PROGRESS_ERROR) {
+        return 0;
+    }
+    if (active_node > 2U || percent > 100U) {
+        return 0;
+    }
+    if ((node_mask & (uint8_t)~OTA_PROTO_NODE_MASK_ALL) != 0U) {
+        return 0;
+    }
+    return 1;
+}
+
+int ota_proto_encode_progress(const ota_proto_progress_t *progress,
+                              uint8_t data[OTA_PROTO_PROGRESS_DLC])
+{
+    if (progress == NULL || data == NULL) {
+        return -1;
+    }
+    if (!progress_fields_valid(progress->state, progress->active_node,
+                               progress->percent, progress->node_mask)) {
+        return -1;
+    }
+    data[0] = progress->state;
+    data[1] = progress->active_node;
+    data[2] = progress->percent;
+    data[3] = progress->err;
+    data[4] = progress->ver_major;
+    data[5] = progress->ver_minor;
+    data[6] = progress->ver_patch;
+    data[7] = progress->node_mask;
+    return 0;
+}
+
+int ota_proto_decode_progress(const uint8_t *data, uint8_t dlc,
+                              ota_proto_progress_t *out)
+{
+    if (data == NULL || out == NULL || dlc != OTA_PROTO_PROGRESS_DLC) {
+        return -1;
+    }
+    if (!progress_fields_valid(data[0], data[1], data[2], data[7])) {
+        return -1;
+    }
+    out->state = data[0];
+    out->active_node = data[1];
+    out->percent = data[2];
+    out->err = data[3];
+    out->ver_major = data[4];
+    out->ver_minor = data[5];
+    out->ver_patch = data[6];
+    out->node_mask = data[7];
+    return 0;
+}
+
 uint16_t ota_proto_frame_count(uint32_t image_size)
 {
     if (!image_size_valid(image_size)) {

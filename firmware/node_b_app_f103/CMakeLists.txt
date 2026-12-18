@@ -37,6 +37,9 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+# 24KB App 区紧张：HAL 驱动在 Debug 下也按 -Os 编译（-Os 位于全局 -O0 之后生效）
+target_compile_options(STM32_Drivers PRIVATE -Os)
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -46,6 +49,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
         App/Src/bsp_can.c
+    App/Src/bsp_oled.c
     ../common/Src/ringbuf.c
     ../common/Src/log.c
     ../common/Src/crc16.c
@@ -60,6 +64,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
 # OTA 新增模块在 Debug 下也使用 -Os：24KB App 区紧张，其余既有源码保持默认 Debug 优化级
 set_source_files_properties(
+    App/Src/bsp_oled.c
     ../common/Src/app_flash.c
     ../common/Src/app_update.c
     ../common/Src/ota_proto.c

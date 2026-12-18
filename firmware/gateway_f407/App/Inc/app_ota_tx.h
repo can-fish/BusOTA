@@ -34,6 +34,8 @@ typedef struct {
                             uint8_t ver_patch);
     /* 可选（W5 续传）：链路挂起时清空待发送 CAN 队列；NULL 视为无队列需清理 */
     void (*flush_tx)(void *ctx);
+    /* 可选（W7）：向单节点下发进度百分比变化回调（0..100）；NULL 不上报 */
+    void (*progress)(void *ctx, uint8_t node_id, uint8_t percent);
 } app_ota_tx_io_t;
 
 /* 同步向单个节点执行一次 OTA 下发（START -> 窗口数据帧 -> END），阻塞直到成功/失败/中止。

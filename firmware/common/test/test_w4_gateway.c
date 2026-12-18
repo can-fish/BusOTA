@@ -541,6 +541,7 @@ static int run_tx_job_node(const app_ota_job_t *job, uint8_t node_id)
         mock_now_ms,
         NULL,
         NULL,
+        NULL,
         NULL
     };
     mock_node_id = node_id;
