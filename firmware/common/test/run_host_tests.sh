@@ -101,6 +101,18 @@ gcc -std=c11 -Wall -Wextra -Werror \
 
 gcc -std=c11 -Wall -Wextra -Werror \
     -I"$ROOT/firmware/common/Inc" \
+    -I"$ROOT/firmware/gateway_f407/App/Inc" \
+    "$ROOT/firmware/common/test/test_w5_resume.c" \
+    "$ROOT/firmware/gateway_f407/App/Src/app_ota_tx.c" \
+    "$ROOT/firmware/common/Src/app_update.c" \
+    "$ROOT/firmware/common/Src/ota_proto.c" \
+    "$ROOT/firmware/common/Src/crc16.c" \
+    -o "$OUT/test_w5_resume.exe"
+
+"$OUT/test_w5_resume.exe"
+
+gcc -std=c11 -Wall -Wextra -Werror \
+    -I"$ROOT/firmware/common/Inc" \
     -I"$ROOT/firmware/node_a_app_f103/App/Inc" \
     -I"$ROOT/firmware/node_boot_f103/App/Inc" \
     "$ROOT/firmware/common/test/test_w4_e2e.c" \

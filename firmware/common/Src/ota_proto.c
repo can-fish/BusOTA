@@ -36,12 +36,14 @@ static int err_code_valid(uint8_t err)
 
 static int ack_fields_valid(uint8_t type, uint8_t err, uint16_t seq)
 {
+    /* ACK/NACK 的 seq 在续传语义下表示 next_seq/expected_seq，允许等于总帧数 4096；
+     * 数据帧 seq 仍然限制在 0..4095（OTA_PROTO_MAX_SEQ）。 */
     if (type == OTA_PROTO_ACK_ACK) {
-        return err == (uint8_t)OTA_PROTO_ERR_OK && seq <= OTA_PROTO_MAX_SEQ;
+        return err == (uint8_t)OTA_PROTO_ERR_OK && seq <= OTA_PROTO_MAX_FRAMES;
     }
     if (type == OTA_PROTO_ACK_NACK) {
         return err_code_valid(err) && err != (uint8_t)OTA_PROTO_ERR_OK &&
-               seq <= OTA_PROTO_MAX_SEQ;
+               seq <= OTA_PROTO_MAX_FRAMES;
     }
     if (type == OTA_PROTO_ACK_DONE) {
         return err_code_valid(err) && seq == 0U;

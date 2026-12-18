@@ -67,6 +67,7 @@ static osMessageQueueId_t ota_tx_queue;
 static osMessageQueueId_t ota_ack_queue;
 static app_ota_rx_t ota_rx_state;
 static uint8_t ota_image_buf[OTA_PROTO_MAX_IMAGE_SIZE];
+static volatile uint8_t ota_flush_tx_request;
 /* USER CODE END Variables */
 /* Definitions for log */
 osThreadId_t logHandle;
@@ -112,6 +113,10 @@ static int ota_sched_verify_node(void *ctx, uint8_t node_id,
                                  uint8_t ver_major, uint8_t ver_minor,
                                  uint8_t ver_patch, uint32_t timeout_ms);
 static int ota_sched_tx_node(void *ctx, const app_ota_job_t *job, uint8_t node_id);
+static int ota_tx_target_confirmed(void *ctx, uint8_t node_id,
+                                   uint8_t ver_major, uint8_t ver_minor,
+                                   uint8_t ver_patch);
+static void ota_tx_flush_tx(void *ctx);
 static const app_ota_tx_io_t ota_tx_io = {
   ota_tx_send,
   ota_tx_recv,
@@ -119,7 +124,9 @@ static const app_ota_tx_io_t ota_tx_io = {
   ota_tx_abort_requested,
   ota_tx_log,
   ota_now_ms,
-  NULL
+  NULL,
+  ota_tx_target_confirmed,
+  ota_tx_flush_tx
 };
 /* USER CODE END FunctionPrototypes */
 
@@ -257,6 +264,13 @@ void StartTask03(void *argument)
     const bsp_can_stat_t *stat;
     app_gateway_bus_stat_t bus_stat;
     uint8_t ack_node;
+
+    /* 链路挂起：先同步清掉旧 OTA 发送队列与 CAN 邮箱，再允许 ota_sched 发 START 探测 */
+    if (ota_flush_tx_request != 0U) {
+      (void)osMessageQueueReset(ota_tx_queue);
+      (void)bsp_can_abort_tx();
+      ota_flush_tx_request = 0U;
+    }
 
     /* ota_sched 提交的帧先入 bsp_can 队列，保持 bsp_can 只由本任务访问 */
     while (osMessageQueueGet(ota_tx_queue, &rx_frame, NULL, 0U) == osOK) {
@@ -425,6 +439,41 @@ static int ota_sched_tx_node(void *ctx, const app_ota_job_t *job, uint8_t node_i
 {
   (void)ctx;
   return app_ota_tx_run_node(job, node_id, &ota_tx_io);
+}
+
+static int ota_tx_target_confirmed(void *ctx, uint8_t node_id,
+                                   uint8_t ver_major, uint8_t ver_minor,
+                                   uint8_t ver_patch)
+{
+  const app_gateway_node_t *node = app_gateway_node(node_id);
+  (void)ctx;
+
+  if (node == NULL || node->online == 0U ||
+      node->state != (uint8_t)CAN_PROTO_STATE_APP) {
+    return 0;
+  }
+  return node->fw_major == ver_major &&
+         node->fw_minor == ver_minor &&
+         node->fw_patch == ver_patch;
+}
+
+static void ota_tx_flush_tx(void *ctx)
+{
+  uint32_t start;
+  (void)ctx;
+
+  if (ota_tx_queue == NULL) {
+    return;
+  }
+  ota_flush_tx_request = 1U;
+  if (osKernelGetState() != osKernelRunning) {
+    return;
+  }
+  start = HAL_GetTick();
+  while (ota_flush_tx_request != 0U &&
+         (uint32_t)(HAL_GetTick() - start) < 20U) {
+    osDelay(1U);
+  }
 }
 
 static int ota_sched_preflight(void *ctx, uint8_t node_mask, uint32_t timeout_ms)

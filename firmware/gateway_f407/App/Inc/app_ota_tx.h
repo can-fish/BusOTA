@@ -28,9 +28,17 @@ typedef struct {
     /* 毫秒时钟（HAL_GetTick 或主机 mock） */
     uint32_t (*now_ms)(void *ctx);
     void *ctx;
+    /* 可选（W5 续传）：END 响应丢失时检查节点心跳是否已是目标版本；NULL 视为不支持 */
+    int (*target_confirmed)(void *ctx, uint8_t node_id,
+                            uint8_t ver_major, uint8_t ver_minor,
+                            uint8_t ver_patch);
+    /* 可选（W5 续传）：链路挂起时清空待发送 CAN 队列；NULL 视为无队列需清理 */
+    void (*flush_tx)(void *ctx);
 } app_ota_tx_io_t;
 
 /* 同步向单个节点执行一次 OTA 下发（START -> 窗口数据帧 -> END），阻塞直到成功/失败/中止。
+ * W5 续传：START/DATA/END 阶段 ACK 超时耗尽后进入 WAIT_LINK，每 500ms 重发同参数 START 探测，
+ * 插回后以节点回传的 next_seq 为恢复基准继续；END 响应丢失时可通过 target_confirmed 确认。
  * node_id 由调度器按批次目标逐个传入（1=A，2=B）；进度与结果通过 io->log_line 输出，
  * 结束行使用 [OTA] TX ok/err node=<A|B>，批次级 [OTA] DONE 由 app_ota_sched 统一输出。
  * 返回 APP_OTA_TX_OK 或负错误码。 */

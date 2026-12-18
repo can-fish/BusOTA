@@ -38,6 +38,7 @@ class FakeSerial:
         self.done_error = False
         self.final_error_line = None
         self.done_ok_after_end = True
+        self.resume_events = False
         self.node = "A"
 
     def _append(self, text: str):
@@ -70,6 +71,10 @@ class FakeSerial:
                 nodes = list(self.node)
                 for node in nodes:
                     self._append(f"[OTA] TX begin node={node} size=1 crc=0x0000\r\n")
+                    if self.resume_events:
+                        self._append(f"[OTA] WAIT_LINK node={node}\r\n")
+                        self._append(f"[OTA] RESUME node={node} next_seq=8/18\r\n")
+                        self._append(f"[OTA] RESUME node={node} target=ok\r\n")
                     self._append(f"[OTA] progress node={node} 1/3\r\n")
                     self._append(f"[OTA] progress node={node} 3/3\r\n")
                     self._append(f"[OTA] TX ok node={node}\r\n")
@@ -170,7 +175,7 @@ class OtaToolTest(unittest.TestCase):
         self.assertIn("节点 B 已校验", text)
         self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
 
-    def test_ab_verify_error_aborts(self):
+    def test_ab_verify_error_raises_without_abort(self):
         fake = FakeSerial()
         fake.final_error_line = "[OTA] DONE err=verify node=B\r\n"
         self._install_fake_serial(fake)
@@ -180,7 +185,34 @@ class OtaToolTest(unittest.TestCase):
                 ota_tool.upload(link, "AB", b"x" * 10, (0, 3, 0), 0.2, 30.0, 1)
         link.close()
         self.assertIn("DONE err=verify node=B", str(ctx.exception))
-        self.assertTrue(any(x.startswith("OTA_ABORT") for x in fake.written))
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
+
+    def test_resume_progress_output(self):
+        fake = FakeSerial()
+        fake.resume_events = True
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=True)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            ota_tool.upload(link, "A", b"x" * 10, (0, 3, 0), 1.0, 0.0, 3)
+        link.close()
+        text = out.getvalue()
+        self.assertIn("链路中断", text)
+        self.assertIn("从断点继续 seq=8/18", text)
+        self.assertIn("已确认目标版本", text)
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
+
+    def test_final_timeout_does_not_abort_gateway(self):
+        fake = FakeSerial()
+        fake.done_ok_after_end = False
+        self._install_fake_serial(fake)
+        link = ota_tool.GatewayLink("COM_TEST", 115200, echo=False)
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(ota_tool.OtaError):
+                ota_tool.upload(link, "A", b"x" * 10, (0, 3, 0), 0.2, 0.05, 1)
+        link.close()
+        self.assertEqual(fake.written[-1], "OTA_END")
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
 
     def test_data_timeout_retry(self):
         fake = FakeSerial()
@@ -212,6 +244,7 @@ class OtaToolTest(unittest.TestCase):
             with self.assertRaises(ota_tool.OtaError) as ctx:
                 ota_tool.upload(link, "A", b"x" * 10, (0, 3, 0), 0.05, 30.0, 1)
         self.assertIn("DONE err=crc", str(ctx.exception))
+        self.assertFalse(any(x.startswith("OTA_ABORT") for x in fake.written))
 
 
 if __name__ == "__main__":

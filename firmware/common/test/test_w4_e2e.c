@@ -320,8 +320,8 @@ static void test_e2e_bad_image_keeps_old_a(void)
     for (seq = 0U; seq < 5U; seq++) {
         send_data(seq, new_image, sizeof(new_image), 5001U + seq);
     }
-    app_update_poll(7005U); /* 最后一帧 now=5005，+2000ms 超时 -> 回 IDLE，旧 A 不变 */
-    CHECK(app_update_state() == APP_UPDATE_IDLE);
+    app_update_poll(7005U); /* 最后一帧 now=5005，+2000ms 超时 -> PAUSED 保留会话，旧 A 不变 */
+    CHECK(app_update_state() == APP_UPDATE_PAUSED);
     CHECK(boot_meta_load(&meta, NULL) == BOOT_META_OK);
     CHECK(meta.boot_target == BOOT_TARGET_A);
     CHECK(memcmp(&sim_flash[FLASH_OFF(FLASH_APP_A_START)], old_image,

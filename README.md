@@ -1,6 +1,6 @@
 # BusOTA — 车载多节点 OTA 固件分发原型
 
-![status](https://img.shields.io/badge/status-双节点OTA验收通过-brightgreen)
+![status](https://img.shields.io/badge/status-双节点OTA%2B断点续传实现完成-brightgreen)
 ![mcu](https://img.shields.io/badge/MCU-STM32F407%20%2B%20STM32F103-blue)
 ![bus](https://img.shields.io/badge/Bus-CAN%20500kbps-green)
 
@@ -22,7 +22,7 @@
 | A 区/驻留切换 | Bootloader 读取元数据跳转 App A 或驻留不启动（W3 完成） | 待补 |
 | 单节点 OTA | 串口发 `.bin` → 网关 → CAN → 节点 A/B 写 B → 校验 → 搬运 A → 重启生效（W4 单节点硬件验收通过） | 待补 |
 | 双节点 OTA | 一次上传 `node=AB`，网关依次升级 A、B 并等待两节点重启后版本校验一致（完成并通过硬件验收） | 待补 |
-| 断点续传 | 升级中拔掉 CAN 线，插回后从断点继续（下一阶段） | 待补 |
+| 断点续传 | 升级中拔掉 CAN 线，插回后从断点继续，最终两节点版本一致（实现完成、主机测试通过，待硬件验收） | 待补 |
 | 失败回滚 | 下发坏固件，节点自动回滚旧版本继续工作（W6 规划） | 待补 |
 
 ---
@@ -73,6 +73,12 @@ PC 上位机 (Python / Tkinter)
 - 节点 B 复用公共 `app_update/app_flash`（已移入 `firmware/common`），接入 `node_id=2` 的 OTA 接收、B 区写入、元数据保存与复位；W4 版节点 B 不含 OTA 接收，双节点 OTA 首次需 ST-Link 烧录基线镜像。
 - 上位机 `ota_tool.py --node AB` 显示串口上传进度与 A/B 各自 CAN 进度/版本校验结果；最终仅以批次 `[OTA] DONE ok` 为准。
 
+**断点续传已实现（拔 CAN 线场景，主机测试通过，待硬件验收）**：
+- 节点 `app_update` 在 2s 无有效 DATA 后进入 `PAUSED`，保留会话参数、`expected_seq` 与 B 区已写前缀；同参数 `START` 幂等返回 `ACK(next_seq)` 恢复接收且不重置 Flash，参数不同回 `BUSY`，`ABORT` 清理回 `IDLE`；节点重启回 `IDLE` 时同参数 `START` 回 0 安全从头重写。
+- 网关 `app_ota_tx` 在 START/DATA/END 连续超时后进入 `WAIT_LINK`，不发 `ABORT`、保留任务与镜像缓存；每 500ms 重发同参数 `START` 探测，收到 ACK 后以节点回传的 `next_seq` 为恢复基准继续（`[OTA] RESUME node=A next_seq=k/total`）；重连前同步清空旧 OTA 发送队列、CAN 邮箱与 ACK 队列。
+- END 响应丢失时优先通过目标版本心跳确认（避免已升级节点被误当重启重刷）；节点仍挂起则重发 START 得到 `next_seq=total` 后补发 END。
+- 上位机 `ota_tool.py` 显示 `WAIT_LINK`/`RESUME` 进度，`--final-timeout` 默认 `0`（无限等待），等待批次 DONE 期间不再自动发送 `OTA_ABORT`。
+
 ---
 
 ## 硬件
@@ -99,11 +105,11 @@ firmware/
 ├── common/              三块板共用的纯 C 模块（不依赖 HAL，可单测）
 │   ├── Inc/             can_frame.h log.h ringbuf.h crc16.h can_proto.h app_node_proto.h ota_proto.h app_update.h app_flash.h version.h flash_layout.h
 │   ├── Src/             ringbuf.c log.c crc16.c can_proto.c app_node_proto.c ota_proto.c app_update.c app_flash.c
-│   └── test/            test_w2/w3/w4/w4_node/w4_flash/w4_boot/w4_gateway/w4_e2e/w5_dual.c + run_host_tests.sh
-├── gateway_f407/        工程1  网关（HAL + FreeRTOS CMSIS_V2，HAL 时基 TIM6；FLASH 44540B/512KB，RAM 58336B/128KB）
+│   └── test/            test_w2/w3/w4/w4_node/w4_flash/w4_boot/w4_gateway/w4_e2e/w5_dual/w5_resume.c + run_host_tests.sh
+├── gateway_f407/        工程1  网关（HAL + FreeRTOS CMSIS_V2，HAL 时基 TIM6；FLASH 46192B/512KB，RAM 58344B/128KB）
 │   └── App/             bsp_can  app_gateway  app_uart  app_ota_rx  app_ota_tx  app_ota_sched
-├── node_a_app_f103/     工程2  电机节点应用（链接 0x08003000，FLASH 19316B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
-├── node_b_app_f103/     工程3  人机节点应用（链接 0x08003000，FLASH 19316B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
+├── node_a_app_f103/     工程2  电机节点应用（链接 0x08003000，FLASH 19416B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
+├── node_b_app_f103/     工程3  人机节点应用（链接 0x08003000，FLASH 19416B/24KB，App：bsp_can + 心跳 + 公共 app_flash/app_update）
 └── node_boot_f103/      工程4  Bootloader（FLASH 7640B/8KB，Flash 分区/元数据双备份/B->A 搬运/跳转 A 区）
 tools/
 ├── meta_tool.py         元数据镜像生成（W3）
@@ -134,7 +140,7 @@ tools/
 5. Run 配置选 `OpenOCD Download & Run`
    - F407：`-f interface/stlink.cfg -f target/stm32f4x.cfg`
    - F103：`-f interface/stlink.cfg -f target/stm32f1x.cfg`
-6. 主机单测：`bash firmware/common/test/run_host_tests.sh`（当前 W2 `86/86`、W3 `88/88`、W4 `296/296`、NODE `979/979`、FLASH `72/72`、BOOT `161/161`、GATEWAY `87/87`、W5 DUAL `197/197`、E2E `4585/4585`）；上位机工具自测：`python tools/test_ota_tool.py`
+6. 主机单测：`bash firmware/common/test/run_host_tests.sh`（当前 W2 `86/86`、W3 `88/88`、W4 `299/299`、NODE `1001/1001`、FLASH `72/72`、BOOT `161/161`、GATEWAY `89/89`、W5 DUAL `197/197`、W5 RESUME `245/245`、E2E `4585/4585`）；上位机工具自测：`python tools/test_ota_tool.py`（`10/10`）
 7. 节点三件套烧录顺序：Bootloader ELF → 0x08000000，节点 App ELF → 0x08003000，元数据 `meta.bin`（`tools/meta_tool.py` 生成）→ 0x08002000；节点 App 不能脱离 Bootloader/元数据单独运行
 8. 节点 A OTA 初始镜像需包含 `app_update`（v0.2.0）；升级镜像可独立配置版本后编译：
    ```bash
@@ -150,8 +156,9 @@ tools/
    python tools/ota_tool.py node_a_v030.bin --node A --version 0.3.0 --port COMx
    python tools/ota_tool.py node_a_v030.bin --node AB --version 0.3.0 --port COMx
    ```
-   工具会输出串口发送进度、A/B 各自的 CAN 进度与版本校验结果；最终以 `[OTA] DONE ok nodes=...` 判定成功；失败时发送 `OTA_ABORT` 并返回非 0。
+   工具会输出串口发送进度、A/B 各自的 CAN 进度与版本校验结果；最终以 `[OTA] DONE ok nodes=...` 判定成功；断链期间会显示链路等待/断点恢复进度；上传阶段失败时发送 `OTA_ABORT` 并返回非 0，等待最终 DONE 期间不自动中止网关任务。
 10. 双节点 OTA 硬件验收已完成（2026-12-18 用户确认通过）。验收路径：①A、B 烧录双节点 OTA 基线版 Bootloader + `target=A` 元数据 + 节点 App（W4 节点 B 含 OTA 接收前先 ST-Link 烧录一次）；②`--node AB --version 0.3.0` 上传同一镜像，确认 `[OTA] NODE A DONE ok ver=v0.3.0` → `[OTA] NODE B DONE ok ver=v0.3.0`；③确认两节点重启后网关 `[NET]` 均显示 v0.3.0；④异常项：节点 B 离线预检失败不写 A、A 失败不开始 B、中途 `OTA_ABORT` 取消批次。
+11. 断点续传硬件验收步骤（待执行）：①两节点烧录支持断点续传的基线镜像；②`--node AB` 上传新版本，在 A 下发约 30% 时拔掉 CAN 线并保持 >5s（超过节点 2s 挂起超时）；③插回后确认日志出现 `[OTA] WAIT_LINK node=A` → `[OTA] RESUME node=A next_seq=k/total` 且从断点继续而非从头重写；④在 B 升级过程中重复拔插；⑤最终两节点重启后版本一致且均为目标版本；⑥异常项：等待期间上位机 `OTA_ABORT` 能中止任务、节点复位后从 `next_seq=0` 安全重传。
 
 ---
 
@@ -182,8 +189,12 @@ tools/
 - **双节点 OTA（完成并通过硬件验收）**：
   - 公共 `app_update/app_flash` 移入 `firmware/common`，节点 B 接入 `node_id=2` OTA 接收（CAN ID `0x720~0x722`）；节点 A/B FLASH 均 `19316B/24KB`，RAM `4312B`。
   - 网关新增 `app_ota_sched`：目标掩码 `node=A/B/AB`、预检在线、A→B 串行下发、每节点重启后心跳版本校验、失败门控与批次级 `DONE`；`can_tx` 同时路由 `0x712/0x722`；网关 FLASH `44540B/512KB`、RAM `58336B/128KB`。
-  - 主机测试新增 `test_w5_dual.c`（`197/197`），W4 GATEWAY 更新为 `87/87`，Python 工具测试 `8/8`，全量主机测试与四工程构建通过；硬件验收通过（2026-12-18 用户确认，W4 烧录测试与双节点 OTA 测试均完成），代码提交见 `main@748234e`。
-- **下一阶段：断点续传**：节点 `PAUSED` 会话、网关 `WAIT_LINK/RESUME`、插回后从节点 `next_seq` 继续并最终校验两节点版本一致。
+  - 主机测试新增 `test_w5_dual.c`（`197/197`），W4 GATEWAY 更新为 `89/89`，Python 工具测试 `10/10`，全量主机测试与四工程构建通过；硬件验收通过（2026-12-18 用户确认，W4 烧录测试与双节点 OTA 测试均完成），代码提交见 `main@1b0b91c`。
+- **断点续传（拔 CAN 线续传，实现与主机测试通过，待硬件验收）**：
+  - 节点 `app_update` 新增 `PAUSED` 会话态，2s 超时保留 `expected_seq` 与 B 区前缀；同参数 `START` 幂等返回 `next_seq`，PAUSED 忽略旧 DATA，ABORT/重启走清理或从 0 安全重传。
+  - 网关 `app_ota_tx` 新增 `WAIT_LINK`/`RESUME`：超时不再发 ABORT，每 500ms START 探测并按节点 `next_seq` 恢复；END 响应丢失通过心跳目标版本或重发 END 收敛；`flush_tx` 清空旧发送队列与 CAN 邮箱；`target_confirmed` 确认已重启到目标版本。
+  - 上位机显示断链/断点恢复进度，最终等待默认无限且不自动中止网关；新增 `test_w5_resume.c`（`245/245`），主机全量测试、Python 测试（`10/10`）与四工程构建通过；节点 A/B FLASH 均 `19416B/24KB`，网关 FLASH `46192B/512KB`、RAM `58344B/128KB`。
+  - 已完成断点续传主机测试、工具测试与四工程构建验证；硬件拔线验收待执行。
 
 ---
 
@@ -193,7 +204,7 @@ tools/
 - 协议为自研简化版，未实现 ISO 14229 完整服务集与安全访问。
 - 节点应用当前 CAN/外设仍使用 HAL（STM32 的 bxCAN 无 LL 驱动），后续按 24KB 实测裁剪 GPIO/USART/TIM 为 LL。
 - 节点 Bootloader 当前占 7640B/8192B（余量 552B）；W6 回滚逻辑扩展前需继续精简日志/驱动或裁剪代码。
-- 已支持节点 A/B 双节点串行升级，但尚未实现拔 CAN 线后的断点续传与跨重启恢复（下一阶段）；网关镜像缓存仍为 RAM 单份，`tx_busy` 期间不接受新 BEGIN；网关 USART1 RX 中断在 `app_uart_init()` 中运行时使能（`.ioc` 未加 USART1 NVIC 项，CubeMX 重新生成不影响该自写代码）。
+- 已支持双节点 OTA 与拔 CAN 线后的断点续传；尚未实现网关/节点掉电重启后的持久化续传（网关镜像缓存仍为 RAM 单份，节点无持久化进度；重启后最多从 `next_seq=0` 重写）；`tx_busy` 期间不接受新 BEGIN；网关 USART1 RX 中断在 `app_uart_init()` 中运行时使能（`.ioc` 未加 USART1 NVIC 项，CubeMX 重新生成不影响该自写代码）。
 
 ---
 

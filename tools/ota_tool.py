@@ -10,6 +10,7 @@
       OTA_ABORT（失败时）
   - 读取网关日志中的 [OTA] 行显示进度/错误，DATA 行按 1s 超时重发最多 3 次
   - 最终以网关批次级 [OTA] DONE ok 为准（此前已逐节点完成重启版本校验）
+  - 支持断链续传：显示 WAIT_LINK/RESUME；等待 DONE 超时不会自动发 OTA_ABORT
   - --dry-run 只校验镜像并打印 size/CRC16/分块数，不打开串口
 """
 
@@ -22,7 +23,7 @@ from pathlib import Path
 MAX_IMAGE_SIZE = 24 * 1024
 DATA_CHUNK_SIZE = 128
 DEFAULT_ACK_TIMEOUT = 1.0
-DEFAULT_FINAL_TIMEOUT = 30.0
+DEFAULT_FINAL_TIMEOUT = 0.0  # 0 表示一直等待批次 DONE（断链续传期间不超时退出）
 DEFAULT_RETRIES = 3
 
 RE_BEGIN_OK = re.compile(r"\[OTA\] BEGIN ok\b")
@@ -33,6 +34,11 @@ RE_NODE_PROGRESS = re.compile(r"\[OTA\] progress node=([AB]) (\d+)/(\d+)\b")
 RE_NODE_DONE = re.compile(
     r"\[OTA\] NODE ([AB]) DONE ok ver=v(\d+\.\d+\.\d+)\b"
 )
+RE_WAIT_LINK = re.compile(r"\[OTA\] WAIT_LINK node=([AB])\b")
+RE_RESUME_SEQ = re.compile(
+    r"\[OTA\] RESUME node=([AB]) next_seq=(\d+)/(\d+)\b"
+)
+RE_RESUME_OK = re.compile(r"\[OTA\] RESUME node=([AB]) target=ok\b")
 RE_OTA_ERROR = re.compile(
     r"\[OTA\] (ERR\b|TX err\b|(BEGIN|DATA|END|DONE)\b.*\berr\b)"
 )
@@ -145,8 +151,9 @@ class GatewayLink:
             raise OtaError(f"串口写入失败: {exc}") from exc
 
     def wait_for(self, matcher, timeout: float, desc: str):
-        """读取行直到 matcher(line) 返回真值；超时抛 TimeoutError，网关报错抛 OtaError。"""
-        deadline = time.monotonic() + timeout
+        """读取行直到 matcher(line) 返回真值；超时抛 TimeoutError，网关报错抛 OtaError。
+        timeout <= 0 表示无限等待，用于断链续传期间等待最终 DONE。"""
+        deadline = None if timeout <= 0 else time.monotonic() + timeout
         while True:
             while b"\n" in self._buf:
                 raw, self._buf = self._buf.split(b"\n", 1)
@@ -156,6 +163,9 @@ class GatewayLink:
                 if self.echo:
                     progress = RE_NODE_PROGRESS.search(line)
                     node_done = RE_NODE_DONE.search(line)
+                    wait_link = RE_WAIT_LINK.search(line)
+                    resume_seq = RE_RESUME_SEQ.search(line)
+                    resume_ok = RE_RESUME_OK.search(line)
                     if progress is not None:
                         base = int(progress.group(2))
                         total = max(1, int(progress.group(3)))
@@ -170,6 +180,22 @@ class GatewayLink:
                             f"ver=v{node_done.group(2)}",
                             flush=True,
                         )
+                    elif wait_link is not None:
+                        print(
+                            f"OTA: 节点 {wait_link.group(1)} 链路中断，等待恢复...",
+                            flush=True,
+                        )
+                    elif resume_seq is not None:
+                        print(
+                            f"OTA: 节点 {resume_seq.group(1)} 从断点继续 "
+                            f"seq={resume_seq.group(2)}/{resume_seq.group(3)}",
+                            flush=True,
+                        )
+                    elif resume_ok is not None:
+                        print(
+                            f"OTA: 节点 {resume_ok.group(1)} 已确认目标版本",
+                            flush=True,
+                        )
                     else:
                         print(f"[GW] {line}", flush=True)
                 if RE_OTA_ERROR.search(line):
@@ -177,11 +203,15 @@ class GatewayLink:
                 result = matcher(line)
                 if result:
                     return result
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(desc)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(desc)
+                read_timeout = min(0.05, remaining)
+            else:
+                read_timeout = 0.05
             try:
-                self._serial.timeout = min(0.05, remaining)
+                self._serial.timeout = read_timeout
                 chunk = self._serial.read(256)
             except Exception as exc:
                 raise OtaError(f"串口读取失败: {exc}") from exc
@@ -226,6 +256,7 @@ def upload(link: GatewayLink, node: str, image: bytes, version,
     total = chunk_count(size)
     step = max(1, total // 10)
     accepted = False
+    ended = False
 
     try:
         begin_line = build_begin_line(node, size, crc, version)
@@ -258,6 +289,7 @@ def upload(link: GatewayLink, node: str, image: bytes, version,
 
         link.write_line("OTA_END\n")
         link.wait_end_ok(ack_timeout)
+        ended = True
         link.wait_done_ok(final_timeout)
         print(
             f"OTA: 完成 node={node} size={size} crc=0x{crc:04X} "
@@ -265,7 +297,8 @@ def upload(link: GatewayLink, node: str, image: bytes, version,
             flush=True,
         )
     except (OtaError, TimeoutError) as exc:
-        if accepted:
+        # 等待批次 DONE 期间允许断链等待；只有上传阶段失败才自动中止网关任务
+        if accepted and not ended:
             try:
                 link.write_line("OTA_ABORT\n")
             except OtaError:
@@ -302,7 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--final-timeout", type=float, default=DEFAULT_FINAL_TIMEOUT,
-        help=f"等待网关 CAN 下发完成 DONE 的超时秒数（默认 {DEFAULT_FINAL_TIMEOUT}）",
+        help="等待网关最终 DONE 的超时秒数（默认 0=无限等待，断链期间不中止任务）",
     )
     parser.add_argument(
         "--retries", type=int, default=DEFAULT_RETRIES,
@@ -325,8 +358,9 @@ def main(argv=None) -> int:
     total = chunk_count(size)
     ver = version_text(args.version)
 
-    if args.ack_timeout <= 0 or args.final_timeout <= 0 or args.retries < 1:
-        print("错误：超时必须大于 0，--retries 必须 >= 1", file=sys.stderr)
+    if args.ack_timeout <= 0 or args.final_timeout < 0 or args.retries < 1:
+        print("错误：--ack-timeout 必须大于 0，--final-timeout 不能为负，--retries 必须 >= 1",
+              file=sys.stderr)
         return 1
 
     if args.dry_run:

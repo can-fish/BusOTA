@@ -336,6 +336,7 @@ static int mock_drop_first_window_acks;  /* 首轮窗内帧回 ACK 时丢 ACK �
 static int mock_start_nack_err;          /* 非 0：START 回 NACK(err) */
 static int mock_start_silent;            /* 1：START 不回任何 ACK */
 static int mock_abort_after_seq;         /* >=0：收到该 seq 后置 abort 请求 */
+static uint32_t mock_abort_at_ms;        /* 非 0：mock_now 到达后置 abort 请求 */
 static int mock_abort_flag;
 static int mock_abort_ctrl_count;
 static uint8_t mock_node_id;
@@ -382,6 +383,7 @@ static void mock_node_reset(void)
     mock_start_nack_err = 0;
     mock_start_silent = 0;
     mock_abort_after_seq = -1;
+    mock_abort_at_ms = 0U;
     mock_abort_flag = 0;
     mock_abort_ctrl_count = 0;
     mock_now = 1000U;
@@ -398,6 +400,10 @@ static int mock_send_frame(void *ctx, const can_frame_t *frame)
 
     if (frame == NULL) {
         return -1;
+    }
+    if (mock_abort_at_ms != 0U &&
+        (int32_t)(mock_now - mock_abort_at_ms) >= 0) {
+        mock_abort_flag = 1;
     }
     if (ota_proto_can_id(mock_node_id, OTA_PROTO_CAN_TYPE_CTRL, &ctrl_id) != 0 ||
         ota_proto_can_id(mock_node_id, OTA_PROTO_CAN_TYPE_DATA, &data_id) != 0) {
@@ -492,6 +498,10 @@ static int mock_recv_frame(void *ctx, can_frame_t *frame, uint32_t timeout_ms)
         return 1;
     }
     mock_now += timeout_ms;
+    if (mock_abort_at_ms != 0U &&
+        (int32_t)(mock_now - mock_abort_at_ms) >= 0) {
+        mock_abort_flag = 1;
+    }
     return 0;
 }
 
@@ -529,6 +539,8 @@ static int run_tx_job_node(const app_ota_job_t *job, uint8_t node_id)
         mock_abort_requested,
         mock_log_line,
         mock_now_ms,
+        NULL,
+        NULL,
         NULL
     };
     mock_node_id = node_id;
@@ -616,13 +628,16 @@ static void test_tx_protocol(void)
     CHECK(log_has("[OTA] TX err node=A err=busy"));
     CHECK(node_attempts[0] == 0);
 
-    /* START 无响应重试耗尽 -> start_timeout */
+    /* START 无响应 -> 进入 WAIT_LINK 持续探测，直到上位机 ABORT（不再直接 start_timeout） */
     mock_node_reset();
     mock_start_silent = 1;
+    mock_abort_at_ms = 2500U;
     ret = run_tx_job(&job);
-    CHECK(ret == APP_OTA_TX_ERR_START);
-    CHECK(log_has("[OTA] TX err node=A err=start_timeout"));
-    CHECK(mock_now >= 1000U + 200U);
+    CHECK(ret == APP_OTA_TX_ERR_ABORTED);
+    CHECK(log_has("[OTA] WAIT_LINK node=A"));
+    CHECK(log_has("[OTA] TX err node=A err=aborted"));
+    CHECK(!log_has("start_timeout"));
+    CHECK(mock_now >= 2500U);
 
     /* END 校验 CRC 失败（job CRC 与镜像不符） */
     mock_node_reset();

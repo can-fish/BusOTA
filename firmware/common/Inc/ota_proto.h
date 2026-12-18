@@ -26,6 +26,9 @@
 #define OTA_PROTO_ACK_TIMEOUT_MS 50U
 #define OTA_PROTO_MAX_RETRIES 5U
 
+/* 断链挂起后的重连探测参数：每 500ms 重发 START，等待 ACK 200ms */
+#define OTA_PROTO_LINK_PROBE_INTERVAL_MS 500U
+
 /* 控制帧命令（0x710 数据区 [0]） */
 #define OTA_PROTO_CMD_START 0x01U
 #define OTA_PROTO_CMD_END 0x02U
@@ -73,7 +76,8 @@ typedef struct {
 } ota_proto_data_t;
 
 /* ACK 帧 0x712：[type, err, seq_lo, seq_hi, 0,0,0,0]
- * ACK: acked_seq；NACK: expected_seq；DONE: seq 必须为 0 */
+ * ACK: 数据期为 acked_seq；START 应答为节点下一期望帧序号 next_seq(0..总帧数)
+ * NACK: expected_seq(0..总帧数)；DONE: seq 必须为 0 */
 typedef struct {
     uint8_t type;
     uint8_t err;

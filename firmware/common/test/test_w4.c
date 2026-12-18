@@ -236,12 +236,16 @@ static void test_ack_codec(void)
     CHECK(ota_proto_decode_ack(data, OTA_PROTO_FRAME_DLC, &rx) == 0);
     CHECK(rx.err == (uint8_t)OTA_PROTO_ERR_CRC);
 
-    /* 边界与语义非法 */
+    /* 边界与语义非法：W5 续传 START ACK 的 next_seq 可等于总帧数 4096 */
     tx.type = OTA_PROTO_ACK_ACK;
     tx.err = (uint8_t)OTA_PROTO_ERR_OK;
     tx.seq = OTA_PROTO_MAX_SEQ;
     CHECK(ota_proto_encode_ack(&tx, data) == 0);
-    tx.seq = OTA_PROTO_MAX_SEQ + 1U;
+    tx.seq = OTA_PROTO_MAX_FRAMES;
+    CHECK(ota_proto_encode_ack(&tx, data) == 0);
+    CHECK(ota_proto_decode_ack(data, OTA_PROTO_FRAME_DLC, &rx) == 0);
+    CHECK(rx.seq == OTA_PROTO_MAX_FRAMES);
+    tx.seq = OTA_PROTO_MAX_FRAMES + 1U;
     CHECK(ota_proto_encode_ack(&tx, data) != 0);
     tx.type = OTA_PROTO_ACK_ACK;
     tx.err = 1U;

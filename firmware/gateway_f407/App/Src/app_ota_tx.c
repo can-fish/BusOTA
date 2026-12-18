@@ -239,6 +239,109 @@ static int abort_requested(const app_ota_tx_io_t *io)
     return io->abort_requested(io->ctx) != 0 ? 1 : 0;
 }
 
+static int target_confirmed(const app_ota_tx_io_t *io, const app_ota_job_t *job,
+                            uint8_t node_id)
+{
+    if (io->target_confirmed == NULL) {
+        return 0;
+    }
+    return io->target_confirmed(io->ctx, node_id, job->ver_major,
+                                job->ver_minor, job->ver_patch) != 0 ? 1 : 0;
+}
+
+static void flush_link(const app_ota_tx_io_t *io)
+{
+    if (io->flush_tx != NULL) {
+        io->flush_tx(io->ctx);
+    }
+    if (io->flush_acks != NULL) {
+        io->flush_acks(io->ctx);
+    }
+}
+
+/* 等待链路探测间隔；期间收到的残留帧直接丢弃 */
+static void link_wait(const app_ota_tx_io_t *io, uint32_t ms)
+{
+    uint32_t start = io->now_ms(io->ctx);
+
+    while ((uint32_t)(io->now_ms(io->ctx) - start) < ms) {
+        uint32_t elapsed = (uint32_t)(io->now_ms(io->ctx) - start);
+        can_frame_t frame;
+        int r = io->recv_frame(io->ctx, &frame, ms - elapsed);
+
+        if (r <= 0) {
+            break;
+        }
+    }
+}
+
+/* 链路挂起/END 响应丢失后的重连同步：
+ * 每 500ms 重发同参数 START，节点在 RECEIVING/PAUSED 下回 ACK(next_seq=expected_seq)，
+ * 在 IDLE（节点重启）下回 ACK(0) 触发安全重传。allow_confirm=1 时先看心跳目标版本。 */
+static int wait_link_resume(const app_ota_job_t *job, uint8_t node_id,
+                            const app_ota_tx_io_t *io, uint16_t total,
+                            int allow_confirm, uint16_t *out_next,
+                            int *out_confirmed)
+{
+    uint32_t probes = 0U;
+
+    *out_confirmed = 0;
+    for (;;) {
+        ota_proto_ack_t ack;
+        int wr;
+
+        if (abort_requested(io) != 0) {
+            (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+            return tx_fail(io, node_id, "aborted", APP_OTA_TX_ERR_ABORTED);
+        }
+        if (allow_confirm != 0 && target_confirmed(io, job, node_id) != 0) {
+            *out_next = total;
+            *out_confirmed = 1;
+            return APP_OTA_TX_OK;
+        }
+
+        flush_link(io);
+        if (send_ctrl(io, node_id, OTA_PROTO_CMD_START, job) != 0) {
+            return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
+        }
+        wr = wait_ack(io, node_id, APP_OTA_START_TIMEOUT_MS, &ack);
+        if (wr < 0) {
+            return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
+        }
+        if (wr > 0) {
+            if (ack.type == OTA_PROTO_ACK_ACK &&
+                ack.err == (uint8_t)OTA_PROTO_ERR_OK) {
+                if (ack.seq > total) {
+                    return tx_fail(io, node_id, "protocol", APP_OTA_TX_ERR_DATA);
+                }
+                if (allow_confirm != 0 && ack.seq == 0U) {
+                    /* END 后若节点已复位成新 App，START 会回 0；先等一个心跳周期确认版本，
+                     * 避免把已升级成功的节点误当成重启回 0 再刷一遍。 */
+                    link_wait(io, APP_OTA_END_CONFIRM_GRACE_MS);
+                    if (target_confirmed(io, job, node_id) != 0) {
+                        *out_next = total;
+                        *out_confirmed = 1;
+                        return APP_OTA_TX_OK;
+                    }
+                }
+                *out_next = ack.seq;
+                tx_logf(io, "[OTA] RESUME node=%c next_seq=%u/%u\r\n",
+                        node_char(node_id), (unsigned int)ack.seq,
+                        (unsigned int)total);
+                return APP_OTA_TX_OK;
+            }
+            if (ack.type == OTA_PROTO_ACK_NACK) {
+                return tx_fail(io, node_id, err_name(ack.err), APP_OTA_TX_ERR_DATA);
+            }
+        }
+
+        probes++;
+        tx_logf(io, "[OTA] WAIT_LINK node=%c retry=%lu\r\n",
+                node_char(node_id), (unsigned long)probes);
+        link_wait(io, OTA_PROTO_LINK_PROBE_INTERVAL_MS);
+    }
+}
+
 int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
                         const app_ota_tx_io_t *io)
 {
@@ -279,9 +382,10 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
             (unsigned int)job->ver_major, (unsigned int)job->ver_minor,
             (unsigned int)job->ver_patch);
 
-    /* START 握手 */
+    /* START/续传握手：START ACK 的 seq 为节点下一期望帧序号 next_seq */
     for (attempt = 0; attempt <= (int)OTA_PROTO_MAX_RETRIES; attempt++) {
         int wr;
+
         if (abort_requested(io) != 0) {
             return tx_fail(io, node_id, "aborted", APP_OTA_TX_ERR_ABORTED);
         }
@@ -294,6 +398,11 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
         }
         if (wr > 0 && ack.type == OTA_PROTO_ACK_ACK &&
             ack.err == (uint8_t)OTA_PROTO_ERR_OK) {
+            if (ack.seq > total) {
+                return tx_fail(io, node_id, "protocol", APP_OTA_TX_ERR_START);
+            }
+            base = ack.seq;
+            next = base;
             started = 1;
             break;
         }
@@ -302,109 +411,171 @@ int app_ota_tx_run_node(const app_ota_job_t *job, uint8_t node_id,
         }
     }
     if (started == 0) {
-        return tx_fail(io, node_id, "start_timeout", APP_OTA_TX_ERR_START);
+        int confirmed = 0;
+        int ret;
+
+        /* START 阶段无响应不终止任务：可能升级前/刚开始就拔线，进入 WAIT_LINK 探测 */
+        tx_logf(io, "[OTA] WAIT_LINK node=%c\r\n", node_char(node_id));
+        ret = wait_link_resume(job, node_id, io, total, 0, &base, &confirmed);
+        if (ret != APP_OTA_TX_OK) {
+            return ret;
+        }
+        next = base;
     }
 
-    /* 数据窗口：窗口大小 8，逐帧 ACK 推进 base；NACK/超时从 base 重发 */
-    while (base < total) {
-        int wr;
+    /* 数据窗口 + END；断链/END 丢失后可从外层循环重新进入 */
+    for (;;) {
+        /* 数据窗口：窗口大小 8，逐帧 ACK 推进 base；NACK/超时从 base 重发 */
+        while (base < total) {
+            int wr;
+
+            if (abort_requested(io) != 0) {
+                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+                return tx_fail(io, node_id, "aborted", APP_OTA_TX_ERR_ABORTED);
+            }
+            while (next < total &&
+                   next < (uint16_t)(base + OTA_PROTO_WINDOW_SIZE)) {
+                if (send_data(io, node_id, next, job) != 0) {
+                    (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+                    return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
+                }
+                next++;
+            }
+
+            wr = wait_ack(io, node_id, OTA_PROTO_ACK_TIMEOUT_MS, &ack);
+            if (wr < 0) {
+                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+                return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
+            }
+            if (wr == 0) {
+                retries++;
+                if (retries > (int)OTA_PROTO_MAX_RETRIES) {
+                    uint16_t new_base = base;
+                    int confirmed = 0;
+                    int ret;
+
+                    /* 连续超时视为链路挂起：不发 ABORT，保留任务，START 探测后按节点 next_seq 继续 */
+                    tx_logf(io, "[OTA] WAIT_LINK node=%c\r\n", node_char(node_id));
+                    ret = wait_link_resume(job, node_id, io, total, 0,
+                                           &new_base, &confirmed);
+                    if (ret != APP_OTA_TX_OK) {
+                        return ret;
+                    }
+                    base = new_base;
+                    next = base;
+                    retries = 0;
+                    continue;
+                }
+                if (io->flush_acks != NULL) {
+                    io->flush_acks(io->ctx);
+                }
+                next = base;
+                tx_logf(io, "[OTA] ACK timeout node=%c retry=%d base=%u\r\n",
+                        node_char(node_id), retries, (unsigned int)base);
+                continue;
+            }
+            if (ack.type == OTA_PROTO_ACK_ACK) {
+                if (ack.seq < total) {
+                    uint16_t new_base = (uint16_t)(ack.seq + 1U);
+                    if (new_base > base) {
+                        base = new_base;
+                        retries = 0;
+                    }
+                }
+            } else if (ack.type == OTA_PROTO_ACK_NACK) {
+                if (ack.err == (uint8_t)OTA_PROTO_ERR_IDLE ||
+                    ack.err == (uint8_t)OTA_PROTO_ERR_BUSY) {
+                    return tx_fail(io, node_id, err_name(ack.err),
+                                   APP_OTA_TX_ERR_DATA);
+                }
+                retries++;
+                if (retries > (int)OTA_PROTO_MAX_RETRIES) {
+                    (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+                    return tx_fail(io, node_id, err_name(ack.err),
+                                   APP_OTA_TX_ERR_DATA);
+                }
+                if (io->flush_acks != NULL) {
+                    io->flush_acks(io->ctx);
+                }
+                if (ack.seq < total) {
+                    base = ack.seq;
+                    next = ack.seq;
+                } else {
+                    next = base;
+                }
+                tx_logf(io, "[OTA] NACK node=%c err=%s expected=%u retry=%d\r\n",
+                        node_char(node_id), err_name(ack.err),
+                        (unsigned int)ack.seq, retries);
+            } else {
+                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+                return tx_fail(io, node_id, "protocol", APP_OTA_TX_ERR_DATA);
+            }
+
+            if (base > 0U) {
+                uint32_t decile = ((uint32_t)base * 10U) / (uint32_t)total;
+                if (decile != last_decile) {
+                    last_decile = decile;
+                    tx_logf(io, "[OTA] progress node=%c %u/%u\r\n",
+                            node_char(node_id), (unsigned int)base,
+                            (unsigned int)total);
+                }
+            }
+        }
 
         if (abort_requested(io) != 0) {
             (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
             return tx_fail(io, node_id, "aborted", APP_OTA_TX_ERR_ABORTED);
         }
-        while (next < total && next < (uint16_t)(base + OTA_PROTO_WINDOW_SIZE)) {
-            if (send_data(io, node_id, next, job) != 0) {
-                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
-                return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
-            }
-            next++;
+        if (io->flush_acks != NULL) {
+            io->flush_acks(io->ctx);
         }
-
-        wr = wait_ack(io, node_id, OTA_PROTO_ACK_TIMEOUT_MS, &ack);
-        if (wr < 0) {
-            (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
+        if (send_ctrl(io, node_id, OTA_PROTO_CMD_END, job) != 0) {
             return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
         }
-        if (wr == 0) {
-            retries++;
-            if (retries > (int)OTA_PROTO_MAX_RETRIES) {
-                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
-                return tx_fail(io, node_id, "ack_timeout", APP_OTA_TX_ERR_DATA);
+        {
+            int wr = wait_done(io, node_id, APP_OTA_END_TIMEOUT_MS, &ack);
+            if (wr < 0) {
+                return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
             }
-            if (io->flush_acks != NULL) {
-                io->flush_acks(io->ctx);
-            }
-            next = base;
-            tx_logf(io, "[OTA] ACK timeout node=%c retry=%d base=%u\r\n",
-                    node_char(node_id), retries, (unsigned int)base);
-            continue;
-        }
-        if (ack.type == OTA_PROTO_ACK_ACK) {
-            if (ack.seq < total) {
-                uint16_t new_base = (uint16_t)(ack.seq + 1U);
-                if (new_base > base) {
-                    base = new_base;
-                    retries = 0;
+            if (wr == 0) {
+                int confirmed = 0;
+                uint16_t new_base = base;
+                int ret;
+
+                if (target_confirmed(io, job, node_id) != 0) {
+                    tx_logf(io, "[OTA] RESUME node=%c target=ok\r\n",
+                            node_char(node_id));
+                    break;
                 }
-            }
-        } else if (ack.type == OTA_PROTO_ACK_NACK) {
-            if (ack.err == (uint8_t)OTA_PROTO_ERR_IDLE ||
-                ack.err == (uint8_t)OTA_PROTO_ERR_BUSY) {
-                return tx_fail(io, node_id, err_name(ack.err), APP_OTA_TX_ERR_DATA);
-            }
-            retries++;
-            if (retries > (int)OTA_PROTO_MAX_RETRIES) {
-                (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
-                return tx_fail(io, node_id, err_name(ack.err), APP_OTA_TX_ERR_DATA);
-            }
-            if (io->flush_acks != NULL) {
-                io->flush_acks(io->ctx);
-            }
-            if (ack.seq < total) {
-                base = ack.seq;
-                next = ack.seq;
-            } else {
+                tx_logf(io, "[OTA] WAIT_LINK node=%c\r\n", node_char(node_id));
+                ret = wait_link_resume(job, node_id, io, total, 1,
+                                       &new_base, &confirmed);
+                if (ret != APP_OTA_TX_OK) {
+                    return ret;
+                }
+                if (confirmed != 0) {
+                    tx_logf(io, "[OTA] RESUME node=%c target=ok\r\n",
+                            node_char(node_id));
+                    break;
+                }
+                base = new_base;
                 next = base;
+                retries = 0;
+                continue;
             }
-            tx_logf(io, "[OTA] NACK node=%c err=%s expected=%u retry=%d\r\n",
-                    node_char(node_id), err_name(ack.err), (unsigned int)ack.seq,
-                    retries);
-        } else {
-            (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
-            return tx_fail(io, node_id, "protocol", APP_OTA_TX_ERR_DATA);
-        }
-
-        if (base > 0U) {
-            uint32_t decile = ((uint32_t)base * 10U) / (uint32_t)total;
-            if (decile != last_decile) {
-                last_decile = decile;
-                tx_logf(io, "[OTA] progress node=%c %u/%u\r\n",
-                        node_char(node_id), (unsigned int)base,
-                        (unsigned int)total);
+            if (ack.err == (uint8_t)OTA_PROTO_ERR_OK) {
+                break;
             }
-        }
-    }
-
-    if (abort_requested(io) != 0) {
-        (void)send_ctrl(io, node_id, OTA_PROTO_CMD_ABORT, job);
-        return tx_fail(io, node_id, "aborted", APP_OTA_TX_ERR_ABORTED);
-    }
-    if (io->flush_acks != NULL) {
-        io->flush_acks(io->ctx);
-    }
-    if (send_ctrl(io, node_id, OTA_PROTO_CMD_END, job) != 0) {
-        return tx_fail(io, node_id, "send", APP_OTA_TX_ERR_SEND);
-    }
-    {
-        int wr = wait_done(io, node_id, APP_OTA_END_TIMEOUT_MS, &ack);
-        if (wr <= 0) {
-            return tx_fail(io, node_id, "end_timeout", APP_OTA_TX_ERR_END);
-        }
-        if (ack.err != (uint8_t)OTA_PROTO_ERR_OK) {
+            if (ack.err == (uint8_t)OTA_PROTO_ERR_IDLE &&
+                target_confirmed(io, job, node_id) != 0) {
+                tx_logf(io, "[OTA] RESUME node=%c target=ok\r\n",
+                        node_char(node_id));
+                break;
+            }
             return tx_fail(io, node_id, err_name(ack.err), APP_OTA_TX_ERR_END);
         }
     }
+
     tx_logf(io, "[OTA] TX ok node=%c\r\n", node_char(node_id));
     return APP_OTA_TX_OK;
 }

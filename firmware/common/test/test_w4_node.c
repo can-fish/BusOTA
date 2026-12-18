@@ -254,8 +254,15 @@ static void test_node_full_transfer(void)
     CHECK(app_update_state() == APP_UPDATE_RECEIVING);
     CHECK(app_update_is_busy() == 1);
 
-    /* 重复 START -> BUSY */
+    /* 重复同参数 START（START ACK 丢失重试）-> 幂等 ACK next_seq=0，不重置 Flash */
     send_ctrl(OTA_PROTO_CMD_START, (uint16_t)sizeof(image), crc, 0U, 3U, 0U, 1001U);
+    check_last_ack(OTA_PROTO_ACK_ACK, (uint8_t)OTA_PROTO_ERR_OK, 0U);
+    CHECK(mock_flash_begin_calls == 1);
+    CHECK(app_update_state() == APP_UPDATE_RECEIVING);
+
+    /* 参数不同的 START -> BUSY，不破坏当前会话 */
+    send_ctrl(OTA_PROTO_CMD_START, (uint16_t)sizeof(image),
+              (uint16_t)(crc ^ 0xFFFFU), 0U, 3U, 0U, 1001U);
     check_last_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BUSY, 0U);
     CHECK(app_update_state() == APP_UPDATE_RECEIVING);
 
@@ -482,9 +489,26 @@ static void test_node_timeout(void)
     app_update_poll(6999U);
     CHECK(app_update_state() == APP_UPDATE_RECEIVING);
     app_update_poll(7000U);
-    CHECK(app_update_state() == APP_UPDATE_IDLE);
-    send_data(0U, image, sizeof(image), 7001U);
-    check_last_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_IDLE, 0U);
+    CHECK(app_update_state() == APP_UPDATE_PAUSED);
+
+    /* PAUSED 下旧 DATA 忽略（等待网关 START 探测），不改变会话 */
+    {
+        int before = mock_send_count;
+        send_data(0U, image, sizeof(image), 7001U);
+        CHECK(mock_send_count == before);
+        CHECK(app_update_state() == APP_UPDATE_PAUSED);
+    }
+
+    /* 参数不同的 START 仍拒绝 */
+    send_ctrl(OTA_PROTO_CMD_START, (uint16_t)sizeof(image), crc, 0U, 4U, 0U, 7002U);
+    check_last_ack(OTA_PROTO_ACK_NACK, (uint8_t)OTA_PROTO_ERR_BUSY, 0U);
+    CHECK(app_update_state() == APP_UPDATE_PAUSED);
+
+    /* 同参数 START 幂等恢复：回 next_seq=0，不重新 flash_begin，转回 RECEIVING */
+    send_ctrl(OTA_PROTO_CMD_START, (uint16_t)sizeof(image), crc, 0U, 3U, 0U, 7003U);
+    check_last_ack(OTA_PROTO_ACK_ACK, (uint8_t)OTA_PROTO_ERR_OK, 0U);
+    CHECK(app_update_state() == APP_UPDATE_RECEIVING);
+    CHECK(mock_flash_begin_calls == 1);
 
     /* 数据活动会刷新超时时间 */
     mock_reset_all();
@@ -495,7 +519,7 @@ static void test_node_timeout(void)
     app_update_poll(10999U);
     CHECK(app_update_state() == APP_UPDATE_RECEIVING);
     app_update_poll(11000U);
-    CHECK(app_update_state() == APP_UPDATE_IDLE);
+    CHECK(app_update_state() == APP_UPDATE_PAUSED);
 }
 
 int main(void)
