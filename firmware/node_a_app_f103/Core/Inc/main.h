@@ -59,6 +59,12 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define HEARTBEAT_LED_Pin GPIO_PIN_13
 #define HEARTBEAT_LED_GPIO_Port GPIOC
+#define MOTOR_AIN1_Pin GPIO_PIN_0
+#define MOTOR_AIN1_GPIO_Port GPIOB
+#define MOTOR_AIN2_Pin GPIO_PIN_1
+#define MOTOR_AIN2_GPIO_Port GPIOB
+#define MOTOR_STBY_Pin GPIO_PIN_5
+#define MOTOR_STBY_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
